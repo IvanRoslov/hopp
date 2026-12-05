@@ -528,7 +528,7 @@ describe('task lifecycle', () => {
     expect(d.messages.filter((m) => m.to === 'fix-the-header')).toHaveLength(1);
   });
 
-  it('finish stops everything as done and moves the task to Recent, keeping its folder', async () => {
+  it('finish stops everything as done and moves the task to Recent, keeping its plain folder', async () => {
     expect((await svc.finishTask('fix-the-header')).ok).toBe(true);
     expect(d.sessions.every((s) => s.state === 'done')).toBe(true);
     const t = (await svc.state()).tasks[0]!;
@@ -908,5 +908,75 @@ describe('tools, lessons, waiting', () => {
   it('waiting comes from the daemon', async () => {
     d.sessions = [makeSession('a', { question: { questions: [], asked_at: 1 } })];
     expect((await svc.waiting()).questions.map((q) => q.session)).toEqual(['a']);
+  });
+});
+
+describe('finish gives the disk back', () => {
+  const g = (dir: string, ...a: string[]) =>
+    execFileSync('git', ['-C', dir, ...a], { env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' } });
+
+  async function setup() {
+    const repo = mkRepo('site');
+    writeFileSync(join(repo, '.gitignore'), 'node_modules/\n');
+    g(repo, 'add', '.');
+    g(repo, 'commit', '-q', '-m', 'ignore');
+    await project({ orchestratorRepo: repo });
+    const a = await svc.createTask(taskInput());
+    const b = await svc.createTask(taskInput());
+    if (!a.ok || !b.ok) throw new Error('launch failed');
+    const base = join(home, 'worktrees', 'site');
+    const worker = (name: string) => {
+      const dir = join(base, `${a.value.id}-${name}`);
+      g(repo, 'worktree', 'add', '-q', '-b', `hopp/${a.value.id}-${name}`, dir);
+      mkdirSync(join(dir, 'node_modules'));
+      writeFileSync(join(dir, 'node_modules', 'dep.js'), 'x');
+      return dir;
+    };
+    return { repo, base, a: a.value, b: b.value, worker };
+  }
+
+  it('removes the task\'s worktrees that hold no uncommitted work and keeps every branch', async () => {
+    const { repo, base, a, b, worker } = await setup();
+    const clean = worker('w1');
+    writeFileSync(join(clean, 'AGENTS.md'), 'start text');
+    writeFileSync(join(clean, '.hopp-launch.sh'), 'sh');
+    const dirty = worker('w2');
+    writeFileSync(join(dirty, 'notes.md'), 'not committed');
+    const plain = join(base, `${a.id}-plain`);
+    mkdirSync(plain);
+    writeFileSync(join(plain, 'result.txt'), 'x');
+
+    expect((await svc.finishTask(a.id)).ok).toBe(true);
+    await svc.released();
+
+    expect(existsSync(a.dir)).toBe(false);
+    expect(existsSync(clean)).toBe(false);
+    // Uncommitted work stays; only what git ignores goes.
+    expect(readFileSync(join(dirty, 'notes.md'), 'utf8')).toBe('not committed');
+    expect(existsSync(join(dirty, 'node_modules'))).toBe(false);
+    // A folder that is not a worktree is not ours to remove.
+    expect(existsSync(join(plain, 'result.txt'))).toBe(true);
+    // Another task whose id starts the same way is untouched.
+    expect(b.id).toBe(a.id + '-2');
+    expect(existsSync(b.dir)).toBe(true);
+    expect(branches(repo)).toEqual(expect.arrayContaining([`hopp/${a.id}`, `hopp/${a.id}-w1`, `hopp/${a.id}-w2`, `hopp/${b.id}`]));
+    expect((await svc.state()).tasks.find((t) => t.id === a.id)).toMatchObject({ status: 'finished' });
+  });
+
+  it('leaves a worktree a live session runs in, and the worktrees of a finished task with a longer id', async () => {
+    const { a, b, worker } = await setup();
+    const busy = worker('w1');
+    d.sessions.push(makeSession('someone-else', { dir: busy }));
+    // b's id starts with a's: finishing b first must not let a's finish take b's leftovers for its own.
+    const bWorker = join(home, 'worktrees', 'site', `${b.id}-w1`);
+    mkdirSync(bWorker);
+    writeFileSync(join(bWorker, '.git'), 'gitdir: /nowhere\n');
+    expect((await svc.finishTask(a.id)).ok).toBe(true);
+    await svc.released();
+    expect(existsSync(busy)).toBe(true);
+    expect(existsSync(join(busy, 'node_modules'))).toBe(true);
+    expect(existsSync(bWorker)).toBe(true);
+    expect(existsSync(b.dir)).toBe(true);
+    expect(existsSync(a.dir)).toBe(false);
   });
 });
