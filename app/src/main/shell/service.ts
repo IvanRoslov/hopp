@@ -3,8 +3,8 @@
 // keeps only what the daemon cannot know; a task's state on screen comes from
 // its sessions.
 import { existsSync } from 'node:fs';
-import { mkdir, open, readFile, realpath, rename, rm, stat } from 'node:fs/promises';
-import { isAbsolute, join, relative } from 'node:path';
+import { mkdir, open, readdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import type {
   LongAgent,
   LongAgentInput,
@@ -82,6 +82,12 @@ export interface ShellDeps {
 }
 
 const LIVE = new Set(['spawning', 'running']);
+
+// What hopp and its tools put into a worktree themselves: a worktree changed
+// only by these holds no work of the task.
+const OWN_FILES = ['AGENTS.md', '.hopp-launch.sh', '.hopp/', '.hopp-refs/', '.playwright-mcp/'];
+// Removing a worktree with its dependencies takes longer than a usual git call.
+const RELEASE_TIMEOUT_MS = 10 * 60_000;
 const FEED_EVENTS = new Set(['post.added', 'ask.created', 'ask.answered', 'ask.withdrawn', 'artifact.published']);
 const TEXT_MAX = 2 * 1024 * 1024;
 
@@ -287,6 +293,7 @@ export class ShellService {
   // a fetch, a worktree add and their undo), so the slow git work of one
   // task never holds a read or a task in another repository.
   private queues = new KeyedQueue();
+  private releases: Promise<void> = Promise.resolve();
 
   // say, when given, hears a line on each slow step of the launch.
   createTask(input: TaskInput, say?: (line: string) => void): Promise<Result<Task>> {
@@ -729,8 +736,66 @@ export class ShellService {
           x.finishedAt = this.now();
         }
       });
+      // The disk is given back after the answer: it can take minutes.
+      const run = () => this.releaseWorktrees(t.projectSlug, id).catch((err) => console.warn(`hopp: finishing ${id}, could not release its worktrees: ${(err as Error).message}`));
+      this.releases = this.releases.then(run, run);
       return ok(null);
     });
+  }
+
+  // released resolves when the worktrees of every task finished so far have
+  // been dealt with.
+  released(): Promise<void> {
+    return this.releases;
+  }
+
+  // releaseWorktrees gives back the disk of a finished task: its own worktree
+  // and the worker worktrees named <id>-<name> beside it. A worktree with
+  // nothing uncommitted is removed; one with uncommitted work stays and loses
+  // only what git ignores (dependencies, build output). Branches are never
+  // deleted, so every commit stays in the repository. A folder that is not a
+  // worktree, one a live session runs in, and one that belongs to another
+  // task whose id starts the same way are left alone.
+  private async releaseWorktrees(projectSlug: string, id: string): Promise<void> {
+    const base = join(this.d.home, 'worktrees', projectSlug);
+    let names: string[];
+    try {
+      names = await readdir(base);
+    } catch {
+      return;
+    }
+    const st = await this.d.store.read();
+    const longer = st.tasks.filter((k) => k.projectSlug === projectSlug && k.id.startsWith(id + '-')).map((k) => k.id);
+    const of = (n: string, task: string) => n === task || n.startsWith(task + '-');
+    const mine = names.filter((n) => of(n, id) && !longer.some((o) => of(n, o)));
+    if (!mine.length) return;
+    // Without the list of sessions nothing is removed.
+    const live = (await this.d.client.listSessions({ all: true })).filter((s) => LIVE.has(s.state)).map((s) => s.dir);
+    for (const n of mine) {
+      const dir = join(base, n);
+      if (live.some((l) => l === dir || l.startsWith(dir + '/'))) continue;
+      try {
+        await this.releaseWorktree(dir);
+      } catch (err) {
+        console.warn(`hopp: finishing ${id}, could not release ${dir}: ${(err as Error).message}`);
+      }
+    }
+  }
+
+  private async releaseWorktree(dir: string): Promise<void> {
+    if (!existsSync(join(dir, '.git'))) return;
+    const status = (await this.d.git(['-C', dir, 'status', '--porcelain'])).stdout.split('\n').filter(Boolean);
+    const work = status.filter((l) => {
+      const path = l.slice(3).replace(/^"|"$/g, '');
+      return !OWN_FILES.some((o) => path === o || path.startsWith(o));
+    });
+    if (work.length) {
+      await this.d.git(['-C', dir, 'clean', '-fdXq'], { timeoutMs: RELEASE_TIMEOUT_MS });
+      return;
+    }
+    const common = (await this.d.git(['-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'])).stdout.trim();
+    const repo = basename(common) === '.git' ? dirname(common) : common;
+    await this.queues.run(repo, () => this.d.git(['--git-dir', common, 'worktree', 'remove', '--force', dir], { timeoutMs: RELEASE_TIMEOUT_MS }));
   }
 
   hideTask(id: string): Promise<Result<null>> {
