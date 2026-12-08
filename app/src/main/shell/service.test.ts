@@ -305,6 +305,31 @@ describe('task launch', () => {
     expect(r.ok && r.value.workerProfiles).toEqual(['sonnet']);
   });
 
+  it('without a profile for checks records none and says nothing of it', async () => {
+    await project();
+    const r = await svc.createTask(taskInput());
+    expect(r.ok && r.value).toMatchObject({ workerProfiles: ['cheap', 'codex'], checkProfile: null });
+    expect(String(d.created.at(-1)!['system_prompt'])).not.toContain('chose it for checks');
+  });
+
+  it('names the profile for checks in the start text, and adds it to the workers with its start-text file', async () => {
+    await project();
+    const r = await svc.createTask(taskInput({ checkProfile: 'sonnet' }));
+    expect(r.ok && r.value).toMatchObject({ workerProfiles: ['cheap', 'codex', 'sonnet'], checkProfile: 'sonnet' });
+    const sp = String(d.created.at(-1)!['system_prompt']);
+    const texts = join(home, 'shell', 'tasks', 'fix-the-header');
+    expect(sp).toContain('use the profile `sonnet`: the human chose it for checks in this task.');
+    expect(sp).toContain(`\`sonnet\` (claude-code): \`--system-prompt-file ${join(texts, 'worker-claude-code.md')}\``);
+    expect(existsSync(join(texts, 'worker-claude-code.md'))).toBe(true);
+    expect((await svc.state()).tasks[0]!.checkProfile).toBe('sonnet');
+  });
+
+  it('a profile for checks already among the workers is not added twice', async () => {
+    await project();
+    const r = await svc.createTask(taskInput({ checkProfile: 'codex' }));
+    expect(r.ok && r.value).toMatchObject({ workerProfiles: ['cheap', 'codex'], checkProfile: 'codex' });
+  });
+
   it('makes the session id unique against sessions, tasks, mailboxes, folders and branches', async () => {
     const repo = mkRepo('site');
     await project({ orchestratorRepo: repo });
@@ -344,6 +369,8 @@ describe('task launch', () => {
       [{ orchestratorProfile: 'off' }, 'orchestratorProfile'],
       [{ orchestratorProfile: 'ghost' }, 'orchestratorProfile'],
       [{ workerProfiles: ['cheap', 'off'] }, 'workerProfiles'],
+      [{ checkProfile: 'off' }, 'checkProfile'],
+      [{ checkProfile: 'ghost' }, 'checkProfile'],
     ];
     for (const [over, field] of cases) {
       const r = await svc.createTask(taskInput(over));

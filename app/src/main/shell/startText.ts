@@ -60,6 +60,9 @@ export interface OrchestratorContext {
   startedBy?: string | null;
   // The file of each pipeline stage, by stage id (absolute paths).
   stageFiles?: Record<string, string>;
+  // The profile the human chose for workers that check finished work;
+  // absent or null when the orchestrator picks.
+  checkProfile?: string | null;
 }
 
 export interface WorkerContext {
@@ -186,6 +189,7 @@ export function orchestratorText(c: OrchestratorContext): string {
     '',
     '   A profile\'s description, where it has one, says what the profile is good for and what it costs. For each piece pick the cheapest profile whose description fits it; a check of finished work rarely needs the most expensive one.',
     '',
+    ...(c.checkProfile ? [`   For a worker that checks finished work use the profile \`${c.checkProfile}\`: the human chose it for checks in this task.`, ''] : []),
     '   A worker starts knowing nothing of this task. Its first message is its whole brief: the goal, the human\'s decisions that bind it, the paths to read, what to produce and where, and what to report. Write a long brief to a file and pass it with `--message-file <file>` instead of `-m`.',
     '',
     '3. A worker\'s report arrives in your input as a message, like the human\'s request did. Meanwhile brief the next piece, or wait; do not poll its folder, `git log` or `hopp ls` for it. `hopp ls --mine` shows your workers when you need their state. When a report is not enough, ask the worker with `hopp send <worker session> "<question>"` rather than open its files.',

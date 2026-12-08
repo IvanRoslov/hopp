@@ -148,6 +148,7 @@ describe('ShellStore', () => {
     expect(t.pipeline).toBeNull();
     expect(t.startedBy).toBeNull();
     expect(t.addedWorkerProfiles).toEqual([]);
+    expect(t.checkProfile).toBeNull();
   });
 
   it('refuses a corrupt file and never overwrites it', async () => {

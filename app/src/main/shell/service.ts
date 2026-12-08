@@ -334,6 +334,13 @@ export class ShellService {
       if (!p) return fail('profile_unknown', `"${n}" is not an enabled profile`, 'workerProfiles');
       workers.push(p);
     }
+    // The profile for checks is one of the workers, so it gets a start text.
+    const checkName = (input.checkProfile ?? '').trim() || null;
+    if (checkName) {
+      const p = enabled.get(checkName);
+      if (!p) return fail('profile_unknown', `"${checkName}" is not an enabled profile`, 'checkProfile');
+      if (!workers.some((w) => w.name === checkName)) workers.push(p);
+    }
 
     let pipeline: Pipeline | null = null;
     if (input.pipelineId) {
@@ -468,7 +475,7 @@ export class ShellService {
       const systemPrompt = orchestratorText({
         project, taskId: id, title, taskDir: dir, worktreesDir, workers: workerFiles,
         toolsPrompt: toolsPrompt.get(orch.agent) ?? '', extraSystemPrompt: input.extraSystemPrompt, pipeline, brief,
-        repoBases, base: taskBase, startedBy, stageFiles,
+        repoBases, base: taskBase, startedBy, stageFiles, checkProfile: checkName,
       });
       await writeAtomic(join(textsDir, 'orchestrator.md'), systemPrompt);
 
@@ -501,7 +508,7 @@ export class ShellService {
     const task: Task = {
       id, projectSlug: project.slug, title, brief, sessionId: id, dir,
       branch: project.orchestratorRepo ? 'hopp/' + id : null,
-      orchestratorProfile: orch.name, workerProfiles: workers.map((w) => w.name), addedWorkerProfiles: [], pipeline, base: taskBase, startedBy,
+      orchestratorProfile: orch.name, workerProfiles: workers.map((w) => w.name), addedWorkerProfiles: [], checkProfile: checkName, pipeline, base: taskBase, startedBy,
       status: 'active', hidden: false, createdAt: this.now(), finishedAt: 0,
     };
     const record = () =>

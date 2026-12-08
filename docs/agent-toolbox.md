@@ -110,7 +110,7 @@ Projects, pipelines and tasks of the app (external commands, installed by `make 
 ```bash
 hopp project ls                        # projects; hopp project show <project>
 hopp pipeline ls                       # pipelines and their stages; hopp pipeline show <id or name>
-hopp task new --project <p> --brief "<text>" [--pipeline <id or name>] [--orchestrator <profile>] [--worker <profile>]...   # or --file, or stdin
+hopp task new --project <p> --brief "<text>" [--pipeline <id or name>] [--orchestrator <profile>] [--worker <profile>]... [--check-profile <profile>]   # or --file, or stdin
 hopp task ls [--project <p>] [--all]   # active tasks, or all
 hopp task show <task>                  # state, sessions, branch, started from/by, stage, open asks
 hopp task feed <task>                  # posts, asks and artifacts in time order

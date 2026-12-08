@@ -176,6 +176,25 @@ describe('task new', () => {
     expect((await run(app, ['task', 'new', '--project', 'site', 'loose', 'words'])).code).toBe(3);
   });
 
+  it('--check-profile names the profile for checks, adds it to the workers, and task show prints it', async () => {
+    const remote = await serve();
+    const r = await run(remote, ['task', 'new', '--project', 'site', '--brief', 'Audit login', '--check-profile', 'cheap', '--json']);
+    expect(r.code, r.err).toBe(0);
+    expect(JSON.parse(r.out)).toMatchObject({ task: 'audit-login', workerProfiles: ['sonnet', 'cheap'], checkProfile: 'cheap' });
+    expect((await stateOf()).tasks[0]!).toMatchObject({ workerProfiles: ['sonnet', 'cheap'], checkProfile: 'cheap' });
+    expect(d.created[0]!['system_prompt']).toContain('use the profile `cheap`: the human chose it for checks in this task.');
+    expect((await run(app, ['task', 'show', 'audit-login'])).out).toContain('checks:       cheap');
+    // Without it: no checks line, and null in --json.
+    const plain = await run(app, ['task', 'new', '--project', 'site', '--brief', 'Plain', '--json']);
+    expect(JSON.parse(plain.out).checkProfile).toBeNull();
+    expect((await run(app, ['task', 'show', 'plain'])).out).not.toContain('checks:');
+    // A profile that is off or unknown is refused before the launch.
+    const off = await run(app, ['task', 'new', '--project', 'site', '--brief', 'x', '--check-profile', 'off']);
+    expect(off.code).toBe(1);
+    expect(off.err).toMatch(/--check-profile "off" is not an enabled profile/);
+    expect(d.created).toHaveLength(2);
+  });
+
   it('names a pipeline by id or by name', async () => {
     const r = await run(app, ['task', 'new', '--project', 'site', '--brief', 'Promo', '--pipeline', 'promo video', '--json']);
     expect(r.code, r.err).toBe(0);

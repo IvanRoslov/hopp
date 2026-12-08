@@ -154,6 +154,16 @@ describe('orchestratorText', () => {
     expect(t).toContain('Keep a checker the same way: the fixes to what it found go back to it.');
   });
 
+  it('names the profile for checks after the profile paragraph, only when the human chose one', () => {
+    const plain = orch();
+    expect(plain).not.toContain('chose it for checks');
+    expect(orch({ checkProfile: null })).toBe(plain);
+    const t = orch({ checkProfile: 'codex-high' });
+    const line = '   For a worker that checks finished work use the profile `codex-high`: the human chose it for checks in this task.';
+    expect(t).toContain('a check of finished work rarely needs the most expensive one.\n\n' + line + '\n\n   A worker starts knowing nothing');
+    expect(t.replace(line + '\n\n', '')).toBe(plain);
+  });
+
   it('says what a brief holds, passes a long one by file, and keeps a worker until the human accepts', () => {
     const t = orch();
     expect(t).toContain('A worker starts knowing nothing of this task. Its first message is its whole brief');

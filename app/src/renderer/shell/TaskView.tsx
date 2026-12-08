@@ -118,6 +118,12 @@ export function TaskDetails(props: { task: Task; project?: Project; shell?: Hopp
           workers
         )}
       </dd>
+      {task.checkProfile && (
+        <>
+          <dt>Checks</dt>
+          <dd data-testid="task-check-profile">{task.checkProfile}</dd>
+        </>
+      )}
       <dt>Started</dt>
       <dd>{when(task.createdAt)}</dd>
       {task.startedBy && (
