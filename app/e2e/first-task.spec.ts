@@ -73,13 +73,15 @@ test('first run to a finished task', async () => {
     await expect.poll(() => w.d.sessions[0]!.state).toBe('running');
     w.d.publish('session.restored', 'fix-the-header');
 
-    // Finish: the task moves to Recent and keeps its worktree.
+    // Finish: the task moves to Recent; its clean worktree is given back in
+    // the background and its branch stays.
     await page.getByTestId('actions-menu').click();
     await page.getByRole('menuitem', { name: 'Finish task' }).click();
     await page.getByRole('alertdialog').getByRole('button', { name: 'Finish' }).click();
     await expect(page.getByTestId('recent-row').filter({ hasText: 'Fix the header' })).toBeVisible({ timeout: 10_000 });
     expect(w.d.sessions[0]!.state).toBe('done');
-    expect(existsSync(join(w.home, 'worktrees', 'site', 'fix-the-header'))).toBe(true);
+    await expect.poll(() => existsSync(join(w.home, 'worktrees', 'site', 'fix-the-header')), { timeout: 10_000 }).toBe(false);
+    expect(w.git(repo, 'branch', '--list', 'hopp/fix-the-header').trim()).toContain('hopp/fix-the-header');
   } finally {
     await w.dispose();
   }
