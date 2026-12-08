@@ -21,6 +21,7 @@ export function hoppLayer(): string {
     '  A lesson is not a diary of the task. What you met in the task itself is not a lesson: a site that was hard to open, the subject of the task, a reference or a choice of the human. Ask: would fixing this in the docs, in hopp or in a tool help an agent with a different task? If not, do not write it.',
     '  One lesson is one defect, written so that someone without your context can fix it: where it is, what you saw instead, what to change. Outside a project, use hopp.about=hopp, or name the project in the text.',
     '- `hopp tools list`, `hopp tools show <name>` and `hopp tools rules` describe the tools you may use.',
+    '- `hopp pipeline --help` reads the app\'s pipelines and, when your task is to improve one, changes it.',
   ].join('\n');
 }
 
@@ -300,7 +301,7 @@ export const TASK_COMMANDS = [
   'The human keeps projects (a repository or a folder, with rules) and pipelines (stages a task goes through) in the hopp app. You can start a task in a project; it gets its own orchestrator, which reports to you.',
   '',
   '- `hopp project ls` and `hopp project show <project>` list the projects and what each is.',
-  '- `hopp pipeline ls` and `hopp pipeline show <pipeline>` list the pipelines and their stages.',
+  '- `hopp pipeline ls` and `hopp pipeline show <pipeline>` list the pipelines and their stages; `hopp pipeline save` and `hopp pipeline stage set` change one, keeping the old version (see `hopp pipeline --help`).',
   '- `hopp task new --project <project> --brief "<what needs to be done>" [--pipeline <pipeline>]` starts a task (`--file <path>` or stdin for a long brief) and prints its id and its orchestrator\'s session. The orchestrator sends its questions and reports to you as messages; write to it with `hopp send <orchestrator> "<text>"`.',
   '- `hopp task ls`, `hopp task show <task>` and `hopp task feed <task>` follow tasks; `hopp task stop|resume|finish <task>` changes one.',
   '',

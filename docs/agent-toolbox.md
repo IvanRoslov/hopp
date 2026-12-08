@@ -1,5 +1,5 @@
 ---
-last-verified: 2026-11-15
+last-verified: 2026-12-08 (hopp pipeline save and stage set, on pipeline-edit-cli)
 canonical: true
 ---
 
@@ -110,6 +110,9 @@ Projects, pipelines and tasks of the app (external commands, installed by `make 
 ```bash
 hopp project ls                        # projects; hopp project show <project>
 hopp pipeline ls                       # pipelines and their stages; hopp pipeline show <id or name>
+hopp pipeline save [--file <path>]     # JSON as `show --json` prints it, or stdin: with "id" changes that pipeline, without creates one
+hopp pipeline stage set <pipeline> <stage> [--name <t>] [--does-file <f>] [--result-file <f>] [--approval yes|no] [--substages yes|no]
+                                       # both print what changed and `hopp pipeline save --file <previous version>`, which undoes it
 hopp task new --project <p> --brief "<text>" [--pipeline <id or name>] [--orchestrator <profile>] [--worker <profile>]... [--check-profile <profile>]   # or --file, or stdin
 hopp task ls [--project <p>] [--all]   # active tasks, or all
 hopp task show <task>                  # state, sessions, branch, started from/by, stage, open asks

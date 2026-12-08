@@ -12,8 +12,9 @@ import { ArgError, callShell, createTaskSaying } from './ipc';
 import type { ShellService } from './service';
 
 // The methods a CLI may call. pickFolder (a dialog) and everything that
-// edits projects, pipelines, agents or profiles stay with the page.
-export const CLI_METHODS = ['state', 'listProfiles', 'createTask', 'stopTask', 'resumeTask', 'addTaskWorkers', 'finishTask', 'taskFeed'] as const;
+// edits projects, agents or profiles, or removes a pipeline, stay with the
+// page; a pipeline is saved or one stage changed with history kept.
+export const CLI_METHODS = ['state', 'listProfiles', 'createTask', 'stopTask', 'resumeTask', 'addTaskWorkers', 'finishTask', 'taskFeed', 'savePipeline', 'setPipelineStage'] as const;
 export type CliMethod = (typeof CLI_METHODS)[number];
 
 const BODY_MAX = 8 * 1024 * 1024;

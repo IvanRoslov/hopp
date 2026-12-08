@@ -8,7 +8,7 @@ import { makeRunner } from '../main/shell/exec';
 import { privateDirOk, PROGRESS_HEADER, shellSocketPath, type CliMethod } from '../main/shell/server';
 import { ShellService } from '../main/shell/service';
 import { ShellStore } from '../main/shell/store';
-import type { ModelProfile, Result, ShellState, Task, TaskFeed, TaskInput } from '../shared/shell';
+import type { ModelProfile, PipelineInput, PipelineSaved, PipelineStagePatch, Result, ShellState, Task, TaskFeed, TaskInput } from '../shared/shell';
 
 export interface ShellApi {
   state(): Promise<ShellState>;
@@ -20,6 +20,9 @@ export interface ShellApi {
   addTaskWorkers(id: string, profiles: string[]): Promise<Result<Task>>;
   finishTask(id: string): Promise<Result<null>>;
   taskFeed(id: string): Promise<TaskFeed>;
+  // id null creates a pipeline; a change keeps the old version on disk.
+  savePipeline(id: string | null, input: PipelineInput): Promise<Result<PipelineSaved>>;
+  setPipelineStage(id: string, stage: string, patch: PipelineStagePatch): Promise<Result<PipelineSaved>>;
 }
 
 type Env = NodeJS.ProcessEnv | Record<string, string | undefined>;
@@ -134,6 +137,9 @@ export class RemoteShell implements ShellApi {
   addTaskWorkers = (id: string, profiles: string[]) => this.call<Result<Task>>('addTaskWorkers', [id, profiles], 3 * 60_000);
   finishTask = (id: string) => this.call<Result<null>>('finishTask', [id], 60_000);
   taskFeed = (id: string) => this.call<TaskFeed>('taskFeed', [id], 60_000);
+  savePipeline = (id: string | null, input: PipelineInput) => this.call<Result<PipelineSaved>>('savePipeline', [id, input], 60_000);
+  setPipelineStage = (id: string, stage: string, patch: PipelineStagePatch) =>
+    this.call<Result<PipelineSaved>>('setPipelineStage', [id, stage, patch], 60_000);
 }
 
 // appAnswers: the app serves the socket. No socket file, or nobody
