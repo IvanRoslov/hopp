@@ -63,6 +63,8 @@ export function NewTask(props: {
   const [orchestrator, setOrchestrator] = useState('');
   const [workers, setWorkers] = useState<string[] | null>(null);
   const [more, setMore] = useState(false);
+  // "Orchestrator decides" (empty) by default, every time.
+  const [checkProfile, setCheckProfile] = useState('');
   // "No pipeline" by default, every time.
   const [pipelineId, setPipelineId] = useState('');
   const [title, setTitle] = useState('');
@@ -99,6 +101,8 @@ export function NewTask(props: {
   // A task of attachments only is named after the first of them.
   const briefTitle = titleFrom(brief) || (att.items[0] ? attachmentName(att.items[0].path) : '');
   const effectiveTitle = title.trim() || briefTitle;
+  // A profile for checks that is switched off now falls back to the default.
+  const check = enabled.some((p) => p.name === checkProfile) ? checkProfile : '';
   const fieldError = (f: string) => (error?.field === f ? error.message : undefined);
   const ready = (brief.trim() !== '' || att.items.length > 0) && !!proj && !!orchestrator && !busy;
 
@@ -124,6 +128,7 @@ export function NewTask(props: {
     if (sessionName.trim()) input.sessionName = sessionName.trim();
     if (extra.trim()) input.extraSystemPrompt = extra.trim();
     if (pipeline) input.pipelineId = pipeline.id;
+    if (check) input.checkProfile = check;
     try {
       const r = await props.shell.createTask(input);
       if (r.ok) {
@@ -207,6 +212,13 @@ export function NewTask(props: {
                 empty="No enabled model profiles"
                 value={workers ?? []}
                 onChange={setWorkers}
+              />
+              <Dropdown
+                label={`Profile for checks: ${check || 'Orchestrator decides'}`}
+                testId="pick-check-profile"
+                options={[{ value: '', label: 'Orchestrator decides' }, ...profileOptions]}
+                value={check}
+                onChange={setCheckProfile}
               />
               <Dropdown
                 label={`Pipeline: ${pipeline?.name ?? 'No pipeline'}`}

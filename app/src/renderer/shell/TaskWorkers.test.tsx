@@ -51,6 +51,14 @@ describe('adding workers from the task details', () => {
     expect(screen.getByTestId('add-workers-error').textContent).toContain('telling the orchestrator failed');
   });
 
+  it('shows the profile for checks only when the task has one', async () => {
+    await details();
+    expect(screen.queryByTestId('task-check-profile')).toBeNull();
+    cleanup();
+    await details({ workerProfiles: ['sonnet', 'opus-max'], checkProfile: 'opus-max' });
+    expect(screen.getByTestId('task-check-profile').textContent).toBe('opus-max');
+  });
+
   it('a finished task, or details without the bridge, show the workers as plain text', async () => {
     await details({ status: 'finished' });
     expect(screen.queryByTestId('add-workers')).toBeNull();

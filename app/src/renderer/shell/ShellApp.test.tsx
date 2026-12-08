@@ -156,6 +156,20 @@ describe('new task', () => {
     expect(screen.getAllByTestId('task-row').map((r) => r.textContent)).toEqual(['Fix the login pagestarting']);
   });
 
+  it('offers a profile for checks, Orchestrator decides by default, and sends the one chosen', async () => {
+    const f = seed();
+    await mount(f);
+    expect(screen.getByTestId('pick-check-profile').textContent).toContain('Profile for checks: Orchestrator decides');
+    fireEvent.click(screen.getByTestId('pick-check-profile'));
+    expect(screen.getAllByRole('menuitemradio').map((b) => b.textContent)).toEqual(['Orchestrator decides', 'opus', 'sonnet']);
+    fireEvent.click(screen.getAllByRole('menuitemradio')[1]!);
+    expect(screen.getByTestId('pick-check-profile').textContent).toContain('Profile for checks: opus');
+    type(screen.getByLabelText('What needs to be done?'), 'Audit the login');
+    fireEvent.click(screen.getByRole('button', { name: 'Start the task' }));
+    await flush();
+    expect(f.shell!.createTask).toHaveBeenCalledWith(expect.objectContaining({ brief: 'Audit the login', checkProfile: 'opus' }));
+  });
+
   it('a taken session name shows next to that field, in More', async () => {
     const f = seed();
     f.db.sessions = [makeSession('fix-it')];

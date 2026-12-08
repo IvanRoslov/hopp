@@ -57,15 +57,17 @@ export const USAGE: Record<string, string> = {
     '       hopp task feed <task> [--json]',
     '       hopp task new --project <project> (--brief "<text>" | --file <path> | stdin)',
     '                     [--title <title>] [--orchestrator <profile>] [--worker <profile>]...',
-    '                     [--pipeline <id or name>] [--json]',
+    '                     [--check-profile <profile>] [--pipeline <id or name>] [--json]',
     '       hopp task stop|resume|finish <task> [--json]',
     '       hopp task add-worker <task> --worker <profile>... [--json]',
     '',
     'Tasks of the hopp app. `task new` starts an orchestrator in the project; run inside a hopp',
     'session, the task reports to that session ($HOPP_SESSION_ID). Defaults: the orchestrator runs',
     'the daemon\'s default profile; workers use the profiles of the project\'s last task, or the',
-    'orchestrator\'s profile. `task add-worker` allows more worker profiles in a task that is not',
-    'finished and tells its orchestrator.',
+    'orchestrator\'s profile. `--check-profile` names the profile the orchestrator uses for workers',
+    'that check finished work, and adds it to the workers; without it the orchestrator picks.',
+    '`task add-worker` allows more worker profiles in a task that is not finished and tells its',
+    'orchestrator.',
   ].join('\n'),
 };
 
@@ -235,6 +237,7 @@ async function taskShow(ctx: CliContext, args: string[]): Promise<void> {
     `state:        ${taskState(t, sessions)}${t.status === 'finished' ? ` (${fmtTime(t.finishedAt)})` : ''}`,
     `orchestrator: ${t.sessionId} (profile ${t.orchestratorProfile})`,
     `workers:      ${t.workerProfiles.join(', ')}`,
+    ...(t.checkProfile ? [`checks:       ${t.checkProfile}`] : []),
     `pipeline:     ${stages ? stages.line : 'none'}`,
     `branch:       ${t.branch ?? 'none (a plain folder)'}`,
     `folder:       ${t.dir}`,
@@ -300,6 +303,7 @@ async function taskNew(ctx: CliContext, args: string[]): Promise<void> {
   const { values, positionals } = parse(args, {
     project: { type: 'string' }, brief: { type: 'string' }, file: { type: 'string' }, title: { type: 'string' },
     orchestrator: { type: 'string' }, worker: { type: 'string', multiple: true }, pipeline: { type: 'string' },
+    'check-profile': { type: 'string' },
   });
   if (positionals.length) throw new UsageError(`unexpected "${positionals[0]}"; quote the brief: --brief "<text>"`);
   if (!values.project) throw new UsageError('--project is required; `hopp project ls` lists the projects');
@@ -342,19 +346,25 @@ async function taskNew(ctx: CliContext, args: string[]): Promise<void> {
     workersWhy = workers.length ? "as the project's last task" : "the orchestrator's profile";
     if (!workers.length) workers = [orch];
   }
+  const checkProfile = values['check-profile'] as string | undefined;
+  if (checkProfile !== undefined) check(checkProfile, '--check-profile');
+  // The service adds the profile for checks to the workers.
+  if (checkProfile && !workers.includes(checkProfile)) workers = [...workers, checkProfile];
   const input: TaskInput = { projectSlug: project.slug, brief, orchestratorProfile: orch, workerProfiles: workers, pipelineId: pipeline?.id ?? null };
   if (typeof values.title === 'string' && values.title.trim()) input.title = values.title;
+  if (checkProfile) input.checkProfile = checkProfile;
   if (starter) input.startedBy = starter;
   // The launch's steps go to stderr, so --json output stays one document.
   const task = unwrap(await api.createTask(input, (line) => ctx.err('hopp: ' + line)));
   if (values.json) {
-    return ctx.out(JSON.stringify({ task: task.id, orchestrator: task.sessionId, orchestratorProfile: orch, workerProfiles: workers, pipeline: pipeline?.id ?? null, startedBy: task.startedBy, dir: task.dir, branch: task.branch }, null, 2));
+    return ctx.out(JSON.stringify({ task: task.id, orchestrator: task.sessionId, orchestratorProfile: orch, workerProfiles: workers, checkProfile: task.checkProfile ?? null, pipeline: pipeline?.id ?? null, startedBy: task.startedBy, dir: task.dir, branch: task.branch }, null, 2));
   }
   const lines = [
     `task:         ${task.id}`,
     `orchestrator: ${task.sessionId}`,
     `profile:      ${orch} (${orchWhy})`,
     `workers:      ${workers.join(', ')} (${workersWhy})`,
+    ...(task.checkProfile ? [`checks:       ${task.checkProfile}`] : []),
     `pipeline:     ${pipeline ? `${pipeline.name} (${pipeline.id})` : 'none'}`,
     `folder:       ${task.dir}${task.branch ? ` (branch ${task.branch})` : ''}`,
     '',

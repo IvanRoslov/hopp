@@ -119,6 +119,10 @@ export interface Task {
   // Worker profiles the human added after the launch; a subset of
   // workerProfiles. The orchestrator's start text does not list them.
   addedWorkerProfiles: string[];
+  // The profile the human chose for workers that check finished work; one of
+  // workerProfiles. null: the orchestrator picks (and for tasks stored before
+  // this was recorded).
+  checkProfile: string | null;
   // A copy of the pipeline taken at launch; null for a task without one.
   // Later edits of the pipeline do not change it.
   pipeline: Pipeline | null;
@@ -142,6 +146,9 @@ export interface TaskInput {
   title?: string;
   orchestratorProfile: string;
   workerProfiles: string[];
+  // The profile for workers that check finished work; added to the worker
+  // profiles. Omitted or null: the orchestrator picks.
+  checkProfile?: string | null;
   // Omitted or null: "No pipeline".
   pipelineId?: string | null;
   // "More" section of the form.

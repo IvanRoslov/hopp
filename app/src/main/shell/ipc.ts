@@ -69,6 +69,9 @@ function taskInput(v: unknown): TaskInput {
   // pipelineId: a pipeline's id, or null for "No pipeline".
   if (v['pipelineId'] === null) out.pipelineId = null;
   else if (v['pipelineId'] !== undefined) out.pipelineId = str(v['pipelineId'], 'pipelineId', 200);
+  // checkProfile: a profile's name, or null for "Orchestrator decides".
+  if (v['checkProfile'] === null) out.checkProfile = null;
+  else if (v['checkProfile'] !== undefined) out.checkProfile = str(v['checkProfile'], 'checkProfile', 200);
   return out;
 }
 
