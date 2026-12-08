@@ -142,6 +142,18 @@ describe('orchestratorText', () => {
     expect(t).not.toContain('Go on with your own part');
   });
 
+  // ~/.hopp usage, 2026-11-16..12-08: 412 of 915 sessions were checkers, most
+  // of them accepted the work, and every round of a fix got a fresh one.
+  it('matches the check to the risk and sends a fix back to the checker that saw the piece', () => {
+    const t = orch();
+    expect(t).toContain('Match the check to what a mistake would cost:');
+    expect(t).toContain('- A fresh checker for a document the human accepts without reading it line by line (an analysis, a spec, a plan)');
+    expect(t).toContain('- No checker of its own for an ordinary piece whose tests pass');
+    expect(t).toContain('send that same checker the fix alone (the commit or the diff) with `hopp send`; do not launch a new checker');
+    expect(t).toContain('how it checks is its own choice');
+    expect(t).toContain('Keep a checker the same way: the fixes to what it found go back to it.');
+  });
+
   it('says what a brief holds, passes a long one by file, and keeps a worker until the human accepts', () => {
     const t = orch();
     expect(t).toContain('A worker starts knowing nothing of this task. Its first message is its whole brief');
