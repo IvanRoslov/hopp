@@ -1007,3 +1007,57 @@ describe('finish gives the disk back', () => {
     expect(existsSync(a.dir)).toBe(false);
   });
 });
+
+describe('pipeline history', () => {
+  const stage = (name: string, over: Partial<PipelineInput['stages'][number]> = {}) => ({ name, does: 'does ' + name, result: 'result ' + name, substages: false, approval: true, ...over });
+  const historyDir = (id: string) => join(home, 'shell', 'pipeline-history', id);
+  const made = async () => {
+    const r = await svc.createPipeline({ name: 'Two', stages: [stage('Spec'), stage('Build')] });
+    if (!r.ok) throw new Error(JSON.stringify(r.error));
+    return r.value;
+  };
+
+  it('a change from the app keeps the previous version first; feeding it back restores it', async () => {
+    const p = await made();
+    expect(existsSync(historyDir(p.id))).toBe(false);
+    const r = await svc.updatePipeline(p.id, { name: 'Two', stages: [{ ...p.stages[0]!, does: 'new' }, p.stages[1]!] });
+    expect(r.ok).toBe(true);
+    const files = readdirSync(historyDir(p.id));
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatch(/^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d\.\d{3}Z\.json$/);
+    const kept = JSON.parse(readFileSync(join(historyDir(p.id), files[0]!), 'utf8'));
+    expect(kept).toEqual(p);
+    const back = await svc.savePipeline(kept.id, kept);
+    expect(back.ok && back.value.pipeline.stages).toEqual(p.stages);
+    expect(readdirSync(historyDir(p.id))).toHaveLength(2);
+  });
+
+  it('an unchanged save stores nothing and keeps no version; a create keeps none', async () => {
+    const p = await made();
+    const before = readFileSync(join(home, 'shell', 'state.json'), 'utf8');
+    const r = await svc.savePipeline(p.id, { name: p.name, stages: p.stages });
+    expect(r.ok && r.value).toMatchObject({ changed: false, history: null });
+    expect(readFileSync(join(home, 'shell', 'state.json'), 'utf8')).toBe(before);
+    expect(existsSync(historyDir(p.id))).toBe(false);
+  });
+
+  it('a failure to keep the previous version refuses the change', async () => {
+    const p = await made();
+    mkdirSync(join(home, 'shell'), { recursive: true });
+    writeFileSync(join(home, 'shell', 'pipeline-history'), 'not a folder');
+    const r = await svc.updatePipeline(p.id, { name: 'Two', stages: [{ ...p.stages[0]!, does: 'lost?' }, p.stages[1]!] });
+    expect(r.ok).toBe(false);
+    expect(!r.ok && r.error.code).toBe('history_failed');
+    expect((await svc.state()).pipelines.find((x) => x.id === p.id)!.stages[0]!.does).toBe('does Spec');
+  });
+
+  it('setPipelineStage changes only the given fields of a stage named by id or name', async () => {
+    const p = await made();
+    const r = await svc.setPipelineStage(p.id, 'BUILD', { approval: false });
+    expect(r.ok).toBe(true);
+    const after = (await svc.state()).pipelines.find((x) => x.id === p.id)!;
+    expect(after.stages).toEqual([p.stages[0], { ...p.stages[1], approval: false }]);
+    const bad = await svc.setPipelineStage(p.id, 'nope', { approval: false });
+    expect(!bad.ok && bad.error.message).toBe(`no stage "nope" in pipeline ${p.id}. Stages: spec ("Spec"), build ("Build")`);
+  });
+});

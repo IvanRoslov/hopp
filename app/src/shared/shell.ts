@@ -85,6 +85,26 @@ export interface PipelineInput {
   stages: PipelineStageInput[];
 }
 
+// What a save from the CLI did. `previous` is the version it replaced (null
+// for a new pipeline); `history` is the file that version was written to
+// (null when nothing was replaced); `changed` is false when the input was the
+// stored pipeline already, and then nothing was stored.
+export interface PipelineSaved {
+  pipeline: Pipeline;
+  previous: Pipeline | null;
+  history: string | null;
+  changed: boolean;
+}
+
+// The fields of one stage to change; the ones left out stay.
+export interface PipelineStagePatch {
+  name?: string;
+  does?: string;
+  result?: string;
+  substages?: boolean;
+  approval?: boolean;
+}
+
 export type TaskStatus = 'active' | 'finished';
 
 // TaskBase: the commit a task's worktree started from.

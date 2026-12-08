@@ -322,6 +322,117 @@ describe('task show, ls, feed and changes', () => {
   });
 });
 
+describe('pipeline save and stage set', () => {
+  const RU = 'Прочитай запрос и код.\n\n- Найди причину «ошибки»;\n- задай вопросы — по одному.\n\nИтог: заметка ✓';
+  const both = async (): Promise<[string, ShellApi][]> => [['app', await serve()], ['local', service(new ShellStore(home))]];
+  const historyOf = (out: string) => /^previous version: (.+)$/m.exec(out)?.[1];
+
+  it('show --json fed back is "nothing changed"; an edit keeps stage ids and says what changed', async () => {
+    for (const [via, api] of await both()) {
+      const shown = await run(api, ['pipeline', 'show', 'development', '--json']);
+      const same = await run(api, ['pipeline', 'save'], { stdin: shown.out });
+      expect(same, via).toMatchObject({ code: 0, out: 'pipeline development ("Development"): nothing changed, nothing stored' });
+      const p = JSON.parse(shown.out);
+      const [analyse, design, impl, verify] = p.stages;
+      p.stages = [design, { ...analyse, name: 'Analyse', does: 'Shorter.' }, { ...impl, approval: true }, { name: 'Review', does: 'd', result: 'r', substages: false, approval: true }];
+      const file = join(root, `edit-${via}.json`);
+      writeFileSync(file, JSON.stringify(p));
+      const r = await run(api, ['pipeline', 'save', '--file', file]);
+      expect(r.code, r.err).toBe(0);
+      const h = historyOf(r.out)!;
+      expect(r.out).toBe([
+        'saved pipeline development ("Development"):',
+        '  added stage review ("Review") at 4',
+        `  removed stage ${verify.id} ("${verify.name}")`,
+        `  moved stage ${design.id} ("${design.name}"): 2 → 1`,
+        `  moved stage ${analyse.id} ("Analyse"): 1 → 2`,
+        `  changed stage ${analyse.id} ("Analyse"): name (was "${analyse.name}"), does`,
+        `  changed stage ${impl.id} ("${impl.name}"): approval (yes)`,
+        `previous version: ${h}`,
+        `restore with: hopp pipeline save --file ${h}`,
+      ].join('\n'));
+      const stored = (await stateOf()).pipelines.find((x) => x.id === 'development')!;
+      expect(stored.stages.map((s) => s.id)).toEqual([design.id, analyse.id, impl.id, 'review']);
+      // The history file restores the version before the edit.
+      expect(h.startsWith(join(home, 'shell', 'pipeline-history', 'development') + '/')).toBe(true);
+      const back = await run(api, ['pipeline', 'save', '--file', h]);
+      expect(back.code, back.err).toBe(0);
+      expect((await stateOf()).pipelines.find((x) => x.id === 'development')!.stages).toEqual(JSON.parse(shown.out).stages);
+    }
+  });
+
+  it('creates a pipeline without an id, refuses an unknown id, and --json prints the stored one', async () => {
+    const api = await serve();
+    const body = { name: 'Тексты', stages: [{ name: 'Черновик', does: RU, result: 'Текст', substages: false, approval: true }] };
+    const r = await run(api, ['pipeline', 'save', '--json'], { stdin: JSON.stringify(body) });
+    expect(r.code, r.err).toBe(0);
+    const created = JSON.parse(r.out);
+    expect(created).toMatchObject({ name: 'Тексты', stages: [{ name: 'Черновик', does: RU }] });
+    expect(r.err).toBe('');
+    const plain = await run(api, ['pipeline', 'save'], { stdin: JSON.stringify({ ...body, name: 'Other' }) });
+    expect(plain.out).toBe('created pipeline other ("Other") with 1 stage: Черновик');
+    const ghost = await run(api, ['pipeline', 'save'], { stdin: JSON.stringify({ ...body, id: 'ghost' }) });
+    expect(ghost.code).toBe(1);
+    expect(ghost.err).toMatch(/^hopp pipeline: no pipeline with the id "ghost"; leave "id" out to create one\. Pipelines: development \("Development"\), .*other \("Other"\)$/);
+    // --json on a change: the pipeline on stdout, the way back on stderr.
+    const changed = await run(api, ['pipeline', 'save', '--json'], { stdin: JSON.stringify({ ...created, name: 'Тексты 2' }) });
+    expect(JSON.parse(changed.out).name).toBe('Тексты 2');
+    expect(changed.err).toMatch(/^previous version: .+\nrestore with: hopp pipeline save --file .+$/);
+  });
+
+  it('refuses what validation refuses, bad JSON and a missing input, with exit codes 1 and 3', async () => {
+    for (const [, api] of await both()) {
+      const p = JSON.parse((await run(api, ['pipeline', 'show', 'development', '--json'])).out);
+      const dup = await run(api, ['pipeline', 'save'], { stdin: JSON.stringify({ ...p, stages: [p.stages[0], { ...p.stages[1], name: p.stages[0].name }] }) });
+      expect(dup).toMatchObject({ code: 1, err: `hopp pipeline: Two stages are named "${p.stages[0].name}"` });
+      const empty = await run(api, ['pipeline', 'save'], { stdin: JSON.stringify({ ...p, name: '  ' }) });
+      expect(empty).toMatchObject({ code: 1, err: 'hopp pipeline: Give the pipeline a name' });
+      const noBool = await run(api, ['pipeline', 'save'], { stdin: JSON.stringify({ name: 'X', stages: [{ name: 'a', does: '', result: '' }] }) });
+      expect(noBool.code).toBe(1);
+      expect(noBool.err).toContain('stages[0].substages must be true or false');
+      expect((await run(api, ['pipeline', 'save'], { stdin: '{nope' })).code).toBe(1);
+      expect((await run(api, ['pipeline', 'save'])).code).toBe(3);
+    }
+  });
+
+  it('stage set changes each field of a stage named by id or name, from files or stdin', async () => {
+    for (const [via, api] of await both()) {
+      const doesFile = join(root, `does-${via}.md`);
+      writeFileSync(doesFile, RU + '\n');
+      const r = await run(api, ['pipeline', 'stage', 'set', 'Development', 'design', '--does-file', doesFile, '--approval', 'no']);
+      expect(r.code, r.err).toBe(0);
+      const h = historyOf(r.out)!;
+      expect(r.out).toBe(['saved pipeline development ("Development"):', '  changed stage design ("Design"): does, approval (no)', `previous version: ${h}`, `restore with: hopp pipeline save --file ${h}`].join('\n'));
+      let st = (await stateOf()).pipelines.find((x) => x.id === 'development')!.stages.find((s) => s.id === 'design')!;
+      // The text is stored as the file has it, its ends trimmed.
+      expect(Buffer.from(st.does)).toEqual(Buffer.from(RU));
+      expect(st.approval).toBe(false);
+      const byName = await run(api, ['pipeline', 'stage', 'set', 'development', 'DESIGN', '--name', 'Дизайн', '--result-file', '-', '--substages', 'yes'], { stdin: 'Итог\nвторая строка' });
+      expect(byName.code, byName.err).toBe(0);
+      expect(byName.out.split('\n')[1]).toBe('  changed stage design ("Дизайн"): name (was "Design"), result, substages (yes)');
+      st = (await stateOf()).pipelines.find((x) => x.id === 'development')!.stages.find((s) => s.id === 'design')!;
+      expect(st).toEqual({ id: 'design', name: 'Дизайн', does: RU, result: 'Итог\nвторая строка', substages: true, approval: false });
+      // Back as it was, through the first history file.
+      expect((await run(api, ['pipeline', 'save', '--file', h])).code).toBe(0);
+      expect((await run(api, ['pipeline', 'stage', 'set', 'development', 'design', '--approval', 'yes'])).out).toBe('pipeline development ("Development"): nothing changed, nothing stored');
+      const unknown = await run(api, ['pipeline', 'stage', 'set', 'development', 'ghost', '--approval', 'no']);
+      expect(unknown).toMatchObject({ code: 1, err: 'hopp pipeline: no stage "ghost" in pipeline development. Stages: analyse-the-problem ("Analyse the problem"), design ("Design"), implementation ("Implementation"), verification ("Verification")' });
+      expect((await run(api, ['pipeline', 'stage', 'set', 'development', 'design'])).code).toBe(3);
+      expect((await run(api, ['pipeline', 'stage', 'set', 'development', 'design', '--approval', 'maybe'])).code).toBe(3);
+      const taken = await run(api, ['pipeline', 'stage', 'set', 'development', 'design', '--name', 'implementation']);
+      expect(taken).toMatchObject({ code: 1, err: 'hopp pipeline: Two stages are named "Implementation"' });
+      expect((await run(api, ['pipeline', 'stage', 'set', 'ghost', 'design', '--approval', 'no'])).code).toBe(1);
+    }
+  });
+
+  it('runs in an orchestrator\'s or a worker\'s session too', async () => {
+    const api = await serve();
+    d.sessions.push(makeSession('orch', { labels: { 'hopp.role': 'orchestrator' } }));
+    const r = await run(api, ['pipeline', 'stage', 'set', 'development', 'design', '--approval', 'no'], { env: { HOPP_SESSION_ID: 'orch' } });
+    expect(r.code, r.err).toBe(0);
+  });
+});
+
 describe('the shell socket', () => {
   it('is the user\'s alone and serves only the CLI methods', async () => {
     await serve();
@@ -329,6 +440,9 @@ describe('the shell socket', () => {
     const remote = new RemoteShell(socket) as unknown as { call: (m: string, a: unknown[]) => Promise<unknown> };
     await expect(remote.call('pickFolder', [])).rejects.toThrow(/no such method/);
     await expect(remote.call('removeProject', ['site'])).rejects.toThrow(/no such method/);
+    await expect(remote.call('removePipeline', ['development'])).rejects.toThrow(/no such method/);
+    await expect(remote.call('updatePipeline', ['development', {}])).rejects.toThrow(/no such method/);
+    expect(await remote.call('setPipelineStage', ['development', 'design', { approval: 'no' }])).toMatchObject({ ok: false, error: { code: 'bad_request' } });
     // A bad argument is a Result error, as for the page.
     expect(await remote.call('createTask', [{ projectSlug: 7 }])).toMatchObject({ ok: false, error: { code: 'bad_request' } });
   });

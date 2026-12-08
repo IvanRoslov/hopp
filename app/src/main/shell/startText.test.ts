@@ -40,6 +40,8 @@ describe('hoppLayer', () => {
     // Multi-line text goes through a file; stdin only when piped (lesson #3).
     expect(t).toContain('write it to a file first and use `hopp send <session> --file <path>`');
     expect(t).toContain('`--file -` reads stdin only when something is piped in');
+    // Any session may read pipelines and, when that is its task, change one.
+    expect(t).toContain('- `hopp pipeline --help` reads the app\'s pipelines and, when your task is to improve one, changes it.');
   });
 });
 
@@ -213,6 +215,7 @@ describe('agentText', () => {
   it('names the task commands, which orchestrators and workers do not get', () => {
     const t = agentText({ toolsPrompt: TOOLS });
     for (const w of ['hopp project ls', 'hopp pipeline ls', 'hopp task new --project', 'hopp task show', 'hopp task feed']) expect(t).toContain(w);
+    expect(t).toContain('`hopp pipeline save` and `hopp pipeline stage set` change one, keeping the old version (see `hopp pipeline --help`).');
     expect(orch()).not.toContain('hopp task new');
     expect(workerText({ project: project(), taskId: 'x', title: 'X', toolsPrompt: TOOLS })).not.toContain('hopp task new');
   });

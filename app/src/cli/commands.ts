@@ -1,11 +1,13 @@
 // The commands `hopp project`, `hopp pipeline` and `hopp task`: what an agent
 // (or the human in a terminal) can do with the app's projects, pipelines and
-// tasks. Projects and pipelines are only read here; the human edits them in
-// the app.
+// tasks. Projects are only read here; the human edits them in the app.
+// Pipelines are read, saved whole from JSON or changed one stage at a time,
+// and every change keeps the version it replaced; removing one stays in the
+// app.
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { deriveStages } from '../shared/stages';
-import type { ModelProfile, Pipeline, Project, Result, ShellState, Task, TaskInput } from '../shared/shell';
+import type { ModelProfile, Pipeline, PipelineInput, PipelineSaved, PipelineStageInput, PipelineStagePatch, Project, Result, ShellState, Task, TaskInput } from '../shared/shell';
 import type { Ask, Session } from '../shared/types';
 import { DaemonUnavailable } from '../main/daemon/client';
 import { AppError, type ShellApi } from './connect';
@@ -48,8 +50,18 @@ export const USAGE: Record<string, string> = {
   pipeline: [
     'Usage: hopp pipeline ls [--json]',
     '       hopp pipeline show <id or name> [--json]',
+    '       hopp pipeline save [--file <path>] [--json]',
+    '       hopp pipeline stage set <pipeline> <stage> [--name <text>] [--does-file <path>] [--result-file <path>]',
+    '                               [--approval yes|no] [--substages yes|no] [--json]',
     '',
-    'The pipelines of the hopp app: the stages a task goes through. Create and edit them in the app.',
+    'The pipelines of the hopp app: the stages a task goes through.',
+    '`save` takes JSON shaped as `show --json` prints it (from --file, or stdin): with the "id" of a',
+    'pipeline it changes that pipeline (a stage named by its "id" keeps it), without one it creates a',
+    'pipeline. Edit the output of `show --json` and feed it back. `stage set` changes only the given',
+    'fields of one stage (its id or name); texts come from files, `-` reads stdin.',
+    'Both print what changed. Before a change the previous version is written to a file, and the',
+    'command prints `hopp pipeline save --file <that file>`, which restores it. A running task keeps',
+    'its own copy of its pipeline: a change reaches only tasks started later. Remove pipelines in the app.',
   ].join('\n'),
   task: [
     'Usage: hopp task ls [--project <project>] [--all] [--json]',
@@ -167,8 +179,11 @@ async function projectCmd(ctx: CliContext, args: string[]): Promise<void> {
 // ---- pipeline ---------------------------------------------------------------
 
 async function pipelineCmd(ctx: CliContext, args: string[]): Promise<void> {
+  const [sub, ...after] = args;
+  if (sub === 'save') return pipelineSave(ctx, after);
+  if (sub === 'stage' && after[0] === 'set') return pipelineStageSet(ctx, after.slice(1));
   const { values, positionals } = parse(args, {});
-  const [sub, ...rest] = positionals;
+  const rest = positionals.slice(1);
   const st = await (await ctx.shell()).state();
   if (sub === 'ls' && rest.length === 0) {
     if (values.json) return ctx.out(JSON.stringify(st.pipelines, null, 2));
@@ -188,6 +203,153 @@ async function pipelineCmd(ctx: CliContext, args: string[]): Promise<void> {
     return ctx.out(lines.join('\n'));
   }
   throw new UsageError(USAGE['pipeline']!);
+}
+
+// readText: a file's text, or stdin for "-".
+async function readText(ctx: CliContext, path: string, what: string): Promise<string> {
+  if (path === '-') {
+    const s = await ctx.stdin();
+    if (s === null) throw new UsageError(`${what}: nothing is piped to stdin`);
+    return s;
+  }
+  try {
+    return await readFile(path, 'utf8');
+  } catch (err) {
+    throw new Failed(`cannot read ${path}: ${(err as Error).message}`);
+  }
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+// pipelineJson: the id and the input of a pipeline in the shape `show
+// --json` prints; other fields (createdAt, updatedAt) are ignored.
+function pipelineJson(text: string): { id: string | null; input: PipelineInput } {
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch (err) {
+    throw new Failed(`the pipeline is not JSON: ${(err as Error).message}`);
+  }
+  const bad = (m: string) => new Failed(`${m}; give the shape \`hopp pipeline show <pipeline> --json\` prints`);
+  if (!isObj(v)) throw bad('the pipeline must be a JSON object');
+  if (v['id'] !== undefined && v['id'] !== null && typeof v['id'] !== 'string') throw bad('"id" must be text');
+  if (typeof v['name'] !== 'string') throw bad('"name" must be text');
+  if (!Array.isArray(v['stages'])) throw bad('"stages" must be a list');
+  const stages = v['stages'].map((x, i): PipelineStageInput => {
+    const at = `stages[${i}]`;
+    if (!isObj(x)) throw bad(`${at} must be an object`);
+    for (const k of ['name', 'does', 'result'] as const) if (typeof x[k] !== 'string') throw bad(`${at}.${k} must be text`);
+    for (const k of ['substages', 'approval'] as const) if (typeof x[k] !== 'boolean') throw bad(`${at}.${k} must be true or false`);
+    if (x['id'] !== undefined && x['id'] !== null && typeof x['id'] !== 'string') throw bad(`${at}.id must be text`);
+    const st: PipelineStageInput = { name: x['name'] as string, does: x['does'] as string, result: x['result'] as string, substages: x['substages'] as boolean, approval: x['approval'] as boolean };
+    if (typeof x['id'] === 'string') st.id = x['id'];
+    return st;
+  });
+  const id = typeof v['id'] === 'string' && v['id'] ? v['id'] : null;
+  return { id, input: { name: v['name'], stages } };
+}
+
+const stageRef = (s: { id: string; name: string }) => `${s.id} ("${s.name}")`;
+
+// pipelineChanges: what a save changed, one line each, no texts.
+export function pipelineChanges(prev: Pipeline, next: Pipeline): string[] {
+  const lines: string[] = [];
+  if (prev.name !== next.name) lines.push(`renamed the pipeline: "${prev.name}" → "${next.name}"`);
+  const before = new Map(prev.stages.map((s, i) => [s.id, { s, i }]));
+  const nextIds = new Set(next.stages.map((s) => s.id));
+  next.stages.forEach((s, i) => {
+    if (!before.has(s.id)) lines.push(`added stage ${stageRef(s)} at ${i + 1}`);
+  });
+  for (const s of prev.stages) if (!nextIds.has(s.id)) lines.push(`removed stage ${stageRef(s)}`);
+  // Moved: a kept stage whose place among the kept ones changed.
+  const keptBefore = prev.stages.filter((s) => nextIds.has(s.id)).map((s) => s.id);
+  const keptAfter = next.stages.filter((s) => before.has(s.id)).map((s) => s.id);
+  next.stages.forEach((s, i) => {
+    const b = before.get(s.id);
+    if (b && keptBefore.indexOf(s.id) !== keptAfter.indexOf(s.id)) lines.push(`moved stage ${stageRef(s)}: ${b.i + 1} → ${i + 1}`);
+  });
+  for (const s of next.stages) {
+    const o = before.get(s.id)?.s;
+    if (!o) continue;
+    const fields = [
+      o.name !== s.name ? `name (was "${o.name}")` : '',
+      o.does !== s.does ? 'does' : '',
+      o.result !== s.result ? 'result' : '',
+      o.substages !== s.substages ? `substages (${s.substages ? 'yes' : 'no'})` : '',
+      o.approval !== s.approval ? `approval (${s.approval ? 'yes' : 'no'})` : '',
+    ].filter(Boolean);
+    if (fields.length) lines.push(`changed stage ${stageRef(s)}: ${fields.join(', ')}`);
+  }
+  return lines;
+}
+
+function printSaved(ctx: CliContext, saved: PipelineSaved, json: boolean): void {
+  const p = saved.pipeline;
+  const restore = saved.history ? [`previous version: ${saved.history}`, `restore with: hopp pipeline save --file ${saved.history}`] : [];
+  if (json) {
+    ctx.out(JSON.stringify(p, null, 2));
+    // stdout stays one document; the way back goes to stderr.
+    for (const l of restore) ctx.err(l);
+    return;
+  }
+  if (!saved.previous) {
+    return ctx.out(`created pipeline ${p.id} ("${p.name}") with ${p.stages.length} stage${p.stages.length === 1 ? '' : 's'}: ${p.stages.map((s) => s.name).join(' → ')}`);
+  }
+  if (!saved.changed) return ctx.out(`pipeline ${p.id} ("${p.name}"): nothing changed, nothing stored`);
+  ctx.out([`saved pipeline ${p.id} ("${p.name}"):`, ...pipelineChanges(saved.previous, p).map((l) => '  ' + l), ...restore].join('\n'));
+}
+
+async function pipelineSave(ctx: CliContext, args: string[]): Promise<void> {
+  const { values, positionals } = parse(args, { file: { type: 'string' } });
+  if (positionals.length) throw new UsageError(USAGE['pipeline']!);
+  let text: string;
+  if (typeof values.file === 'string') text = await readText(ctx, values.file, '--file -');
+  else {
+    const s = await ctx.stdin();
+    if (s === null) throw new UsageError('give the pipeline as JSON: --file <path>, or on stdin');
+    text = s;
+  }
+  const { id, input } = pipelineJson(text);
+  const api = await ctx.shell();
+  if (id !== null) {
+    const st = await api.state();
+    if (!st.pipelines.some((p) => p.id === id)) {
+      const known = st.pipelines.map(stageRef).join(', ') || 'none';
+      throw new Failed(`no pipeline with the id "${id}"; leave "id" out to create one. Pipelines: ${known}`);
+    }
+  }
+  printSaved(ctx, unwrap(await api.savePipeline(id, input)), !!values.json);
+}
+
+function yesNo(v: unknown, flag: string): boolean | undefined {
+  if (v === undefined) return undefined;
+  if (v === 'yes') return true;
+  if (v === 'no') return false;
+  throw new UsageError(`${flag} takes yes or no`);
+}
+
+async function pipelineStageSet(ctx: CliContext, args: string[]): Promise<void> {
+  const { values, positionals } = parse(args, {
+    name: { type: 'string' }, 'does-file': { type: 'string' }, 'result-file': { type: 'string' },
+    approval: { type: 'string' }, substages: { type: 'string' },
+  });
+  if (positionals.length !== 2) throw new UsageError(USAGE['pipeline']!);
+  const [pipelineKey, stage] = positionals as [string, string];
+  const patch: PipelineStagePatch = {};
+  if (typeof values.name === 'string') patch.name = values.name;
+  const approval = yesNo(values.approval, '--approval');
+  if (approval !== undefined) patch.approval = approval;
+  const substages = yesNo(values.substages, '--substages');
+  if (substages !== undefined) patch.substages = substages;
+  const doesFile = values['does-file'] as string | undefined;
+  const resultFile = values['result-file'] as string | undefined;
+  if (doesFile === '-' && resultFile === '-') throw new UsageError('only one of --does-file and --result-file can read stdin');
+  if (doesFile !== undefined) patch.does = await readText(ctx, doesFile, '--does-file -');
+  if (resultFile !== undefined) patch.result = await readText(ctx, resultFile, '--result-file -');
+  if (Object.keys(patch).length === 0) throw new UsageError('say what to change: --name, --does-file, --result-file, --approval or --substages');
+  const api = await ctx.shell();
+  const p = findPipeline(await api.state(), pipelineKey);
+  printSaved(ctx, unwrap(await api.setPipelineStage(p.id, stage, patch)), !!values.json);
 }
 
 // ---- task -------------------------------------------------------------------

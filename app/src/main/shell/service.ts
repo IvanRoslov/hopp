@@ -30,6 +30,8 @@ import type {
   ProfileUpdate,
   Pipeline,
   PipelineInput,
+  PipelineSaved,
+  PipelineStagePatch,
   Post,
   SubmissionAnswer,
   TaskFeed,
@@ -1092,17 +1094,80 @@ export class ShellService {
     );
   }
 
-  updatePipeline(id: string, input: PipelineInput): Promise<Result<Pipeline>> {
+  // updatePipeline changes a stored pipeline. The version it replaces is
+  // first written to <home>/shell/pipeline-history/<id>/<time>.json, in the
+  // shape savePipeline takes; when that write fails nothing is stored. An
+  // input that is the stored pipeline already stores nothing.
+  async updatePipeline(id: string, input: PipelineInput): Promise<Result<Pipeline>> {
+    const r = await this.savePipeline(id, input);
+    return r.ok ? ok(r.value.pipeline) : r;
+  }
+
+  // savePipeline creates a pipeline (id null) or changes one, and says what
+  // it replaced and where that version was kept.
+  savePipeline(id: string | null, input: PipelineInput): Promise<Result<PipelineSaved>> {
+    if (id === null) {
+      return guard(async () => {
+        const r = await this.createPipeline(input);
+        return r.ok ? ok({ pipeline: r.value, previous: null, history: null, changed: true }) : r;
+      });
+    }
     return guard(() =>
-      this.d.store.update((st) => {
+      this.d.store.update(async (st) => {
         const i = st.pipelines.findIndex((p) => p.id === id);
         if (i < 0) throw new Refused(fail('pipeline_not_found', `No pipeline "${id}"`));
-        const r = validatePipeline(input, st.pipelines, this.now(), st.pipelines[i]);
-        if (!r.ok) throw new Refused(r);
-        st.pipelines[i] = r.value;
-        return r;
-      }).catch(refusedResult<Pipeline>),
+        return this.editPipeline(st.pipelines, i, input);
+      }).catch(refusedResult<PipelineSaved>),
     );
+  }
+
+  // setPipelineStage changes the given fields of one stage (named by its id
+  // or its name, in any case) and keeps everything else.
+  setPipelineStage(id: string, stage: string, patch: PipelineStagePatch): Promise<Result<PipelineSaved>> {
+    return guard(() =>
+      this.d.store.update(async (st) => {
+        const i = st.pipelines.findIndex((p) => p.id === id);
+        if (i < 0) throw new Refused(fail('pipeline_not_found', `No pipeline "${id}"`));
+        const p = st.pipelines[i]!;
+        const k = stage.trim().toLowerCase();
+        const target = p.stages.find((s) => s.id === stage) ?? p.stages.find((s) => s.name.toLowerCase() === k);
+        if (!target) {
+          const known = p.stages.map((s) => `${s.id} ("${s.name}")`).join(', ');
+          throw new Refused(fail('stage_not_found', `no stage "${stage}" in pipeline ${p.id}. Stages: ${known}`));
+        }
+        const stages = p.stages.map((s) => (s.id === target.id ? { ...s, ...definedOnly(patch) } : { ...s }));
+        return this.editPipeline(st.pipelines, i, { name: p.name, stages });
+      }).catch(refusedResult<PipelineSaved>),
+    );
+  }
+
+  // editPipeline replaces pipelines[i] with input, inside a store update.
+  // An unchanged pipeline is refused with an ok result, so nothing is written.
+  private async editPipeline(pipelines: Pipeline[], i: number, input: PipelineInput): Promise<Result<PipelineSaved>> {
+    const old = pipelines[i]!;
+    const r = validatePipeline(input, pipelines, this.now(), old);
+    if (!r.ok) throw new Refused(r);
+    if (samePipeline(old, r.value)) throw new Refused(ok({ pipeline: old, previous: old, history: null, changed: false }));
+    // The old version is on disk before the new one is stored.
+    let history: string;
+    try {
+      history = await this.keepPipelineVersion(old);
+    } catch (err) {
+      throw new Refused(fail('history_failed', `The previous version of "${old.name}" could not be kept, so the pipeline was not changed: ${(err as Error).message}`));
+    }
+    pipelines[i] = r.value;
+    return ok({ pipeline: r.value, previous: old, history, changed: true });
+  }
+
+  private async keepPipelineVersion(p: Pipeline): Promise<string> {
+    const dir = join(this.d.home, 'shell', 'pipeline-history', p.id);
+    await mkdir(dir, { recursive: true });
+    // 2026-12-08T10-11-12.345Z: the time, with no colon in a file name.
+    const stamp = new Date().toISOString().replace(/:/g, '-');
+    let file = join(dir, `${stamp}.json`);
+    for (let n = 2; existsSync(file); n++) file = join(dir, `${stamp}-${n}.json`);
+    await writeAtomic(file, JSON.stringify(p, null, 2) + '\n');
+    return file;
   }
 
   removePipeline(id: string): Promise<Result<null>> {
@@ -1456,6 +1521,16 @@ export class ShellService {
 // holds the agent's name.
 function tmuxTaken(name: string): string {
   return `A tmux session named ${name} already runs outside hopp. Choose another name, or close that session.`;
+}
+
+// samePipeline: the same name and stages, whatever the times say.
+function samePipeline(a: Pipeline, b: Pipeline): boolean {
+  const shape = (p: Pipeline) => JSON.stringify([p.name, p.stages.map((s) => [s.id, s.name, s.does, s.result, s.substages, s.approval])]);
+  return shape(a) === shape(b);
+}
+
+function definedOnly<T extends object>(o: T): Partial<T> {
+  return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
 }
 
 class Refused<T> extends Error {

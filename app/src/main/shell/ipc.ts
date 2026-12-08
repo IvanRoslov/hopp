@@ -2,7 +2,7 @@
 // page are checked here; a malformed call gets an error back (a Result error
 // for methods that return a Result, a rejected promise for the others) and
 // never throws in the main process.
-import type { CopyProfileInput, LongAgentInput, NewProfileInput, PipelineInput, PipelineStageInput, ProfileUpdate, ProjectInput, Result, SubmissionAnswer, Task, TaskInput } from '../../shared/shell';
+import type { CopyProfileInput, LongAgentInput, NewProfileInput, PipelineInput, PipelineStageInput, PipelineStagePatch, ProfileUpdate, ProjectInput, Result, SubmissionAnswer, Task, TaskInput } from '../../shared/shell';
 import { SHELL_CHANGED, SHELL_METHODS, SHELL_PROFILES_CHANGED, shellChannel, type ShellMethod } from '../../shared/ipc';
 import { errorResult, type ShellService } from './service';
 
@@ -99,6 +99,17 @@ function pipelineInput(v: unknown): PipelineInput {
       return st;
     }),
   };
+}
+
+function stagePatch(v: unknown): PipelineStagePatch {
+  if (!isObj(v)) throw new ArgError('the stage change must be an object');
+  const out: PipelineStagePatch = {};
+  if (v['name'] !== undefined) out.name = str(v['name'], 'name', 200);
+  if (v['does'] !== undefined) out.does = str(v['does'], 'does');
+  if (v['result'] !== undefined) out.result = str(v['result'], 'result');
+  if (v['substages'] !== undefined) out.substages = bool(v['substages'], 'substages');
+  if (v['approval'] !== undefined) out.approval = bool(v['approval'], 'approval');
+  return out;
 }
 
 function submissionAnswer(v: unknown): SubmissionAnswer {
@@ -219,10 +230,25 @@ const handlers: Record<ShellMethod, { result: boolean; run: Handler }> = {
   copyProfile: { result: true, run: (s, a) => s.copyProfile(str(a[0], 'profile name', 200), copyProfileInput(a[1])) },
 };
 
-// callShell runs one method with arguments from the page.
+// Methods only the CLI's socket serves; the page edits pipelines with
+// createPipeline and updatePipeline.
+const cliHandlers: Record<string, { result: boolean; run: Handler }> = {
+  savePipeline: {
+    result: true,
+    run: (s, a) => s.savePipeline(a[0] === null ? null : str(a[0], 'pipeline id', 200), pipelineInput(a[1])),
+  },
+  setPipelineStage: {
+    result: true,
+    run: (s, a) => s.setPipelineStage(str(a[0], 'pipeline id', 200), str(a[1], 'stage', 200), stagePatch(a[2])),
+  },
+};
+
+const own = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+
+// callShell runs one method with arguments from the page or the CLI.
 export async function callShell(svc: ShellService, method: string, args: unknown[]): Promise<unknown> {
-  const h = (handlers as Record<string, (typeof handlers)[ShellMethod] | undefined>)[method];
-  if (!h || !Object.prototype.hasOwnProperty.call(handlers, method)) throw new ArgError('unknown shell method: ' + method);
+  const h = own(handlers, method) ? (handlers as Record<string, (typeof handlers)[ShellMethod]>)[method] : own(cliHandlers, method) ? cliHandlers[method] : undefined;
+  if (!h) throw new ArgError('unknown shell method: ' + method);
   try {
     return await h.run(svc, args);
   } catch (err) {
