@@ -9,6 +9,7 @@ import { cleanError } from '../errors';
 import { artifactKind, isMarkdown, latestByName, resolveArtifactRef, submittedRefs } from '../feed/model';
 import { Markdown, type MarkdownLinks } from '../ui/Markdown';
 import { Dropdown } from '../ui/Dropdown';
+import { ExternalIcon } from '../ui/icons';
 import { ArtifactTile } from './Tile';
 
 export function ArtifactsPanel(props: {
@@ -87,6 +88,20 @@ function Viewer(props: {
   // switch for both panes of a comparison.
   const [source, setSource] = useState(false);
   const md = isMarkdown(a);
+  // An HTML artifact also opens in the system browser, at full width. With a
+  // comparison open this is still the selected version, the right pane.
+  const html = artifactKind(a) === 'html';
+  const [openError, setOpenError] = useState<{ id: number; message: string } | null>(null);
+  const openInBrowser = () => {
+    const id = a.id;
+    setOpenError(null);
+    props.shell
+      .openArtifactInBrowser(id)
+      .then((r) => {
+        if (!r.ok) setOpenError({ id, message: r.error.message });
+      })
+      .catch((err) => setOpenError({ id, message: cleanError(err) }));
+  };
   const links: MarkdownLinks = {
     artifact: (ref) => {
       const x = resolveArtifactRef(props.artifacts, ref);
@@ -124,7 +139,17 @@ function Viewer(props: {
             Compare
           </button>
         )}
+        {html && (
+          <button type="button" className="c-btn icon" aria-label="Open in browser" title="Open in browser" data-testid="open-in-browser" onClick={openInBrowser}>
+            <ExternalIcon />
+          </button>
+        )}
       </div>
+      {openError?.id === a.id && (
+        <div className="viewer-error" role="alert">
+          {openError.message}
+        </div>
+      )}
       <div className={'viewer-body' + (compare ? ' split' : '')}>
         {compare && (
           <figure className="viewer-pane">

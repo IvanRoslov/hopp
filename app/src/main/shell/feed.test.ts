@@ -1,6 +1,7 @@
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FakeDaemon, makeAsk, makeProfile, makeSession } from '../../../test/fakeDaemon';
 import type { PipelineInput, Post } from '../../shared/shell';
@@ -285,5 +286,91 @@ describe('artifact files', () => {
     add(2, join(dir, 'big.txt'));
     const r = await svc.artifactText(2);
     expect(!r.ok && r.error.code).toBe('too_large');
+  });
+
+  describe('open in browser', () => {
+    let opened: string[];
+    let fails: Error | null;
+    let browser: ShellService;
+    const file = (id: number, name: string, body: string, mime: string, filename = name) => {
+      const dir = join(home, 'artifacts', 's', 'n' + id, 'v1');
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, name), body);
+      d.artifacts.push({ id, scope: 's', name: 'n' + id, version: 1, filename, mime, size: body.length, sha256: '', from: '', labels: {}, created_at: 1, path: join(dir, name) });
+      return join(dir, name);
+    };
+    beforeEach(() => {
+      opened = [];
+      fails = null;
+      browser = new ShellService({
+        home, store, client: new DaemonClient(d.socketPath), git: makeRunner('git', () => process.env), hopp, pickFolder: async () => null,
+        openExternal: async (url) => {
+          if (fails) throw fails;
+          opened.push(url);
+        },
+      });
+    });
+
+    it('opens the stored file of an HTML artifact as a file URL inside the artifacts folder', async () => {
+      const path = file(1, 'page.html', '<h1>Hi</h1>', 'text/html; charset=utf-8');
+      expect(await browser.openArtifactInBrowser(1)).toEqual({ ok: true, value: null });
+      expect(opened).toEqual([pathToFileURL(path).href]);
+      expect(fileURLToPath(opened[0]!).startsWith(join(home, 'artifacts') + '/')).toBe(true);
+    });
+
+    it('refuses an artifact that is not HTML, and never opens it', async () => {
+      file(1, 'shot.png', 'png', 'image/png');
+      file(2, 'notes.md', '# Notes', 'text/markdown');
+      file(3, 'run.sh', 'echo', 'text/x-shellscript');
+      // An image by its type stays an image whatever its name says.
+      file(4, 'odd.html', 'png', 'image/png');
+      for (const id of [1, 2, 3, 4]) {
+        const r = await browser.openArtifactInBrowser(id);
+        expect(!r.ok && r.error.code).toBe('not_html');
+      }
+      expect(opened).toEqual([]);
+    });
+
+    it('refuses a file outside the artifacts folder, a missing file and an unknown artifact', async () => {
+      const outside = join(root, 'secret.html');
+      writeFileSync(outside, '<p>secret</p>');
+      add(1, outside, 'text/html');
+      const dir = join(home, 'artifacts', 's', 'n2', 'v1');
+      mkdirSync(dir, { recursive: true });
+      symlinkSync(outside, join(dir, 'link.html'));
+      add(2, join(dir, 'link.html'), 'text/html');
+      add(3, join(dir, 'gone.html'), 'text/html');
+      for (const id of [1, 2]) {
+        const r = await browser.openArtifactInBrowser(id);
+        expect(!r.ok && r.error.message).toMatch(/outside the artifacts folder/);
+      }
+      expect((await browser.openArtifactInBrowser(3)).ok).toBe(false);
+      expect((await browser.openArtifactInBrowser(99)).ok).toBe(false);
+      expect(opened).toEqual([]);
+    });
+
+    it('opens a copy named <name>-v<version>.html when the stored file has no html extension', async () => {
+      const path = file(1, 'page', '<h1>Hi</h1>', 'text/html', 'page');
+      expect((await browser.openArtifactInBrowser(1)).ok).toBe(true);
+      expect(opened).toHaveLength(1);
+      const copy = fileURLToPath(opened[0]!);
+      try {
+        expect(copy).not.toBe(path);
+        expect(basename(copy)).toBe('n1-v1.html');
+        expect(realpathSync(dirname(dirname(copy)))).toBe(realpathSync(tmpdir()));
+        expect(readFileSync(copy, 'utf8')).toBe('<h1>Hi</h1>');
+      } finally {
+        rmSync(dirname(copy), { recursive: true, force: true });
+      }
+    });
+
+    it('reports a failure of the opener, and says so without one', async () => {
+      file(1, 'page.html', '<h1>Hi</h1>', 'text/html');
+      fails = new Error('no application is set to open the URL');
+      const r = await browser.openArtifactInBrowser(1);
+      expect(!r.ok && r.error.message).toBe('no application is set to open the URL');
+      const none = await svc.openArtifactInBrowser(1);
+      expect(!none.ok && none.error.code).toBe('unavailable');
+    });
   });
 });

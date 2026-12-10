@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, session } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, session, shell } from 'electron';
 import { ARTIFACT_SCHEME, artifactIdOf, SHELL_FEED_CHANGED } from '../shared/ipc';
 import { DaemonClient, resolveHoppHome, resolveSocketPath } from './daemon/client';
 import { startDaemon } from './daemon/start';
@@ -94,6 +94,7 @@ const shellService = new ShellService({
   hopp: afterEnv(hoppRunner),
   gh: afterEnv(ghRunner),
   files: electronFiles,
+  openExternal: (url) => shell.openExternal(url),
   attachmentsDir: join(appHome, 'attachments'),
   pickFolder: async () => {
     const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];

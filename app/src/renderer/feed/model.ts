@@ -77,17 +77,9 @@ export function findArtifact(artifacts: Artifact[], ref: string): Artifact | nul
   return artifacts.find((a) => a.name === r.name && a.version === r.version) ?? null;
 }
 
-export type ArtifactKind = 'image' | 'video' | 'html' | 'text' | 'file';
+import { artifactKind, type ArtifactKind } from '../../shared/artifacts';
 
-export function artifactKind(a: Pick<Artifact, 'mime' | 'filename'>): ArtifactKind {
-  const m = a.mime.toLowerCase();
-  const f = a.filename.toLowerCase();
-  if (m.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg|avif)$/.test(f)) return 'image';
-  if (m.startsWith('video/') || /\.(mp4|webm|mov|m4v)$/.test(f)) return 'video';
-  if (m === 'text/html' || /\.html?$/.test(f)) return 'html';
-  if (m.startsWith('text/') || /json|xml|yaml|javascript|markdown/.test(m) || /\.(md|markdown|txt|json|ya?ml|csv|ts|js|css|py|go|sh)$/.test(f)) return 'text';
-  return 'file';
-}
+export { artifactKind, type ArtifactKind };
 
 // isMarkdown: a markdown artifact, by its type or its file name.
 export function isMarkdown(a: Pick<Artifact, 'mime' | 'filename'>): boolean {

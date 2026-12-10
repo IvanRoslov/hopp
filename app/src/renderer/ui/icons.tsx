@@ -92,3 +92,9 @@ export const FileIcon = (p: P) => (
     <path d="M9 2.5v3h3" />
   </svg>
 );
+// A page leaving its box: opens in the browser.
+export const ExternalIcon = (p: P) => (
+  <svg width="14" height="14" viewBox="0 0 16 16" strokeWidth={1.5} aria-hidden {...line} {...p}>
+    <path d="M9.5 3H13v3.5M13 3L7.5 8.5M11 9.5V13H3V5h3.5" />
+  </svg>
+);
