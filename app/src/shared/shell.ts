@@ -574,6 +574,9 @@ export interface ShellBridge {
   // The text of an artifact version, for the text viewer; refused for a file
   // over 2 MB or one that is not text.
   artifactText(id: number): Promise<Result<string>>;
+  // Opens an HTML artifact version's stored file in the system browser, as
+  // an ordinary local page outside the app; refused for any other kind.
+  openArtifactInBrowser(id: number): Promise<Result<null>>;
 
   // GitHub, through the user's `gh` CLI; hopp stores no token.
   githubStatus(): Promise<GithubStatus>;

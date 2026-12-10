@@ -209,6 +209,7 @@ export function fakeShell(seed: ShellSeed = {}, daemonSessions: () => Session[] 
     artifactText: vi.fn(async (id: number) =>
       seed.artifactTexts && id in seed.artifactTexts ? ok(seed.artifactTexts[id]!) : fail('not_text', 'This artifact is not text.'),
     ),
+    openArtifactInBrowser: vi.fn(async (_id: number): Promise<Result<null>> => ok(null)),
     onChanged: (cb: (s: ShellState) => void) => {
       cbs.add(cb);
       return () => cbs.delete(cb);

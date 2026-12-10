@@ -3,8 +3,10 @@
 // keeps only what the daemon cannot know; a task's state on screen comes from
 // its sessions.
 import { existsSync } from 'node:fs';
-import { mkdir, open, readdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type {
   LongAgent,
   LongAgentInput,
@@ -61,6 +63,7 @@ import {
 } from './startText';
 import type { ShellStore } from './store';
 import { Attachments, type FileDeps } from './attachments';
+import { artifactKind } from '../../shared/artifacts';
 import { attachmentName, splitAttachments, type AttachmentInfo, type PasteResult } from '../../shared/attachments';
 
 export interface ShellDeps {
@@ -81,6 +84,9 @@ export interface ShellDeps {
   // Where a pasted image is saved (default <home>/attachments; the app
   // passes <app home>/attachments).
   attachmentsDir?: string;
+  // Opens a URL in the system browser (the app passes Electron's
+  // shell.openExternal); absent outside the app.
+  openExternal?: (url: string) => Promise<void>;
 }
 
 const LIVE = new Set(['spawning', 'running']);
@@ -1271,7 +1277,7 @@ export class ShellService {
 
   // artifactFile returns the stored file of an artifact version, only when it
   // lies inside $HOPP_HOME/artifacts.
-  async artifactFile(id: number): Promise<{ path: string; mime: string; size: number }> {
+  async artifactFile(id: number): Promise<{ path: string; mime: string; size: number; name: string; version: number; filename: string }> {
     const a = await this.d.client.getArtifact(id);
     const root = await realpath(join(this.d.home, 'artifacts'));
     const real = await realpath(a.path);
@@ -1279,7 +1285,30 @@ export class ShellService {
     if (!rel || rel.startsWith('..') || isAbsolute(rel)) throw new Error('artifact file is outside the artifacts folder');
     const info = await stat(real);
     if (!info.isFile()) throw new Error('artifact is not a file');
-    return { path: real, mime: a.mime || 'application/octet-stream', size: info.size };
+    return { path: real, mime: a.mime || 'application/octet-stream', size: info.size, name: a.name, version: a.version, filename: a.filename };
+  }
+
+  // openArtifactInBrowser opens an HTML artifact version's stored file in the
+  // system browser, where it is an ordinary local page. Only a file inside
+  // $HOPP_HOME/artifacts (artifactFile) of kind html is opened. A browser
+  // renders a local file by its extension, so a stored file without .html
+  // or .htm is opened as a copy named <name>-v<version>.html in a new
+  // folder under the OS temp folder.
+  openArtifactInBrowser(id: number): Promise<Result<null>> {
+    return guard(async () => {
+      const openUrl = this.d.openExternal;
+      if (!openUrl) return fail('unavailable', 'Opening a browser is not available here');
+      const f = await this.artifactFile(id);
+      if (artifactKind({ mime: f.mime, filename: f.filename }) !== 'html') return fail('not_html', 'Only an HTML artifact opens in the browser');
+      let path = f.path;
+      if (!/\.html?$/i.test(path)) {
+        const dir = await mkdtemp(join(tmpdir(), 'hopp-artifact-'));
+        path = join(dir, `${f.name.replace(/[^A-Za-z0-9._-]+/g, '-') || 'artifact'}-v${f.version}.html`);
+        await copyFile(f.path, path);
+      }
+      await openUrl(pathToFileURL(path).href);
+      return ok(null);
+    });
   }
 
   artifactText(id: number): Promise<Result<string>> {
