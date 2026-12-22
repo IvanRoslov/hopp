@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { TerminalBridge } from '../../shared/bridge';
 import { hopp } from '../bridge';
 import { cleanError } from '../errors';
+import { osc52Text } from './osc52';
 
 const RESIZE_DEBOUNCE_MS = 80;
 
@@ -43,6 +44,9 @@ export function Terminal(props: { sessionId: string; bridge?: TerminalBridge; on
       },
       cursorBlink: true,
       scrollback: 5000,
+      // With tmux's mouse mode on, a drag goes to tmux; Option+drag selects
+      // here instead, for Cmd+C.
+      macOptionClickForcesSelection: true,
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -68,6 +72,13 @@ export function Terminal(props: { sessionId: string; bridge?: TerminalBridge; on
       ended = true;
       term.write('\r\n\x1b[2m[terminal closed]\x1b[0m\r\n');
       onEnded.current?.();
+    });
+    // What tmux or the agent copies arrives as OSC 52; xterm.js drops it
+    // unless it is handled.
+    const copy = term.parser.registerOscHandler(52, (data) => {
+      const text = osc52Text(data);
+      if (text !== null && termId !== null) bridge.copy(termId, text);
+      return true;
     });
     const input = term.onData((d) => {
       if (termId !== null && !ended) bridge.write(termId, d);
@@ -125,6 +136,7 @@ export function Terminal(props: { sessionId: string; bridge?: TerminalBridge; on
       offData();
       offExit();
       input.dispose();
+      copy.dispose();
       if (termId !== null && !ended) bridge.close(termId);
       term.dispose();
     };

@@ -39,6 +39,17 @@ describe('<Terminal>', () => {
     expect(b.write).toHaveBeenCalledWith('t1', 'ls\r');
   });
 
+  it('puts what the session copies on the clipboard, and never answers a read', async () => {
+    render(<Terminal sessionId="s1" bridge={b} />);
+    await flush();
+    const osc = FakeXterm.instances[0]!.osc.get(52)!;
+    expect(osc(';' + btoa('copied'))).toBe(true);
+    expect(b.copy).toHaveBeenCalledWith('t1', 'copied');
+    expect(osc('c;?')).toBe(true);
+    expect(b.copy).toHaveBeenCalledTimes(1);
+    expect(b.write).not.toHaveBeenCalled();
+  });
+
   it('on exit prints one ended line, stops input and does not reopen', async () => {
     const onEnded = vi.fn();
     render(<Terminal sessionId="s1" bridge={b} onEnded={onEnded} />);

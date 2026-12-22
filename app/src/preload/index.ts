@@ -43,6 +43,7 @@ const bridge: HoppBridge = {
     write: (id, data) => ipcRenderer.send(IPC.terminalWrite, id, data),
     resize: (id, cols, rows) => ipcRenderer.send(IPC.terminalResize, id, cols, rows),
     close: (id) => ipcRenderer.send(IPC.terminalClose, id),
+    copy: (id, text) => ipcRenderer.send(IPC.terminalCopy, id, text),
     onData: (cb) => listen<[string, string]>(IPC.terminalData, cb),
     onExit: (cb) => listen<[string, number]>(IPC.terminalExit, cb),
   },
