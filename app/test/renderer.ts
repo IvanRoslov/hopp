@@ -9,6 +9,13 @@ export class FakeXterm {
   rows = 24;
   written: string[] = [];
   disposed = false;
+  osc = new Map<number, (data: string) => boolean>();
+  parser = {
+    registerOscHandler: (id: number, cb: (data: string) => boolean) => {
+      this.osc.set(id, cb);
+      return { dispose: () => this.osc.delete(id) };
+    },
+  };
   private dataCb: ((d: string) => void) | null = null;
   constructor(public opts: unknown) {
     FakeXterm.instances.push(this);
@@ -76,6 +83,7 @@ export function fakeTerminalBridge() {
     write: vi.fn(),
     resize: vi.fn(),
     close: vi.fn(),
+    copy: vi.fn(),
     onData: (cb: (id: string, d: string) => void) => {
       dataCbs.add(cb);
       return () => dataCbs.delete(cb);

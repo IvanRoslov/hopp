@@ -1,7 +1,7 @@
 ---
 kind: leaf
 up: [[docs/app/README]]
-verified: 2026-12-08 — fact 3's profile for checks against the code on review-by-risk (TaskView TaskDetails); 2026-11-27 — facts 1, 10 and 12 against the code on artifacts-without-pipeline: WorkView, TaskView (PlainTaskView), questions/Panel, ArtifactsPanel; fact 3 against the code on add-task-workers (d57becf): TaskView (TaskDetails, AddWorkers); the rest against the code on main (670ba12): WorkView, TaskView, Agents, TaskBase, questions/Panel and AskActions (Other…, Not relevant), the terminal; make app-test there
+verified: 2026-12-22 — fact 5's copying against the code on terminal-copy (Terminal, osc52, main/ipc) and e2e/terminal-copy; 2026-12-08 — fact 3's profile for checks against the code on review-by-risk (TaskView TaskDetails); 2026-11-27 — facts 1, 10 and 12 against the code on artifacts-without-pipeline: WorkView, TaskView (PlainTaskView), questions/Panel, ArtifactsPanel; fact 3 against the code on add-task-workers (d57becf): TaskView (TaskDetails, AddWorkers); the rest against the code on main (670ba12): WorkView, TaskView, Agents, TaskBase, questions/Panel and AskActions (Other…, Not relevant), the terminal; make app-test there
 ---
 
 # A task's or an agent's screen
@@ -17,7 +17,7 @@ What the human sees while working with one task (without a pipeline; a pipeline 
 
 ### The terminal
 
-5. A session's terminal is one more tmux client: the app runs the attach command the daemon returns in a pseudo-terminal, without the `TMUX` variable, so typing in it is typing into the session.
+5. A session's terminal is one more tmux client: the app runs the attach command the daemon returns in a pseudo-terminal, without the `TMUX` variable, so typing in it is typing into the session. Text tmux or the agent copies, as after a mouse selection when tmux has the mouse, lands on the human's clipboard, but a session cannot read the clipboard; Option+drag selects in the app itself, for Cmd+C.
 6. Closing a terminal, switching sessions, closing the window or quitting the app hangs up that client, so tmux detaches it and the session keeps running.
 7. The terminal changes size only when its own box does (the window, a column opening or closing, the human dragging a column, the header taking or giving back its second line); a question arriving or the list updating never resizes it.
 8. While another tmux client of a different size is attached, the window takes tmux's `window-size` rule (by default `latest`: the size of the client used last), and the larger client shows dots where the window does not reach.

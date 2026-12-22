@@ -31,6 +31,8 @@ export interface TerminalBridge {
   resize(termId: string, cols: number, rows: number): void;
   // close detaches (hangs up the tmux client); the session keeps running.
   close(termId: string): void;
+  // copy puts text a program in this terminal copied on the clipboard.
+  copy(termId: string, text: string): void;
   onData(cb: (termId: string, data: string) => void): Unsubscribe;
   onExit(cb: (termId: string, code: number) => void): Unsubscribe;
 }

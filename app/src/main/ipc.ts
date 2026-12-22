@@ -1,6 +1,6 @@
 // registerIpc connects the page's bridge calls to the main-process services.
 // Every channel is named; arguments are checked before use.
-import { BrowserWindow, ipcMain, type WebContents } from 'electron';
+import { BrowserWindow, clipboard, ipcMain, type WebContents } from 'electron';
 import { IPC } from '../shared/ipc';
 import type { AskAnswer, QuizAnswer } from '../shared/types';
 import { DaemonError, type DaemonClient } from './daemon/client';
@@ -124,5 +124,10 @@ export function registerIpc(s: Services): void {
   });
   ipcMain.on(IPC.terminalClose, (e, id: unknown) => {
     if (owner.get(str(id)) === e.sender) s.terminals.close(str(id));
+  });
+  // The page itself has no clipboard permission (index.ts refuses them all).
+  ipcMain.on(IPC.terminalCopy, (e, id: unknown, text: unknown) => {
+    if (owner.get(str(id)) !== e.sender) return;
+    clipboard.writeText(str(text)).catch((err) => console.error('hopp: could not copy from the terminal:', (err as Error).message));
   });
 }

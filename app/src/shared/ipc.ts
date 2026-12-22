@@ -15,6 +15,7 @@ export const IPC = {
   terminalWrite: 'terminal:write',
   terminalResize: 'terminal:resize',
   terminalClose: 'terminal:close',
+  terminalCopy: 'terminal:copy',
   terminalData: 'terminal:data',
   terminalExit: 'terminal:exit',
 } as const;
