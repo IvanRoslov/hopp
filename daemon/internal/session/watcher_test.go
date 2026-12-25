@@ -115,3 +115,38 @@ func TestASessionThatDiesAgainAfterARestoreIsReportedAgain(t *testing.T) {
 		}
 	}
 }
+
+// The activity stored before the restore belongs to the agent that is gone.
+// Whatever it says, and however old the session is, the sweep right after a
+// restore, before the monitor has looked, finds nothing to report.
+func TestNothingIsReportedRightAfterARestore(t *testing.T) {
+	for _, tc := range []struct{ state, activity string }{
+		{"errored", "exited"}, {"killed", "exited"}, {"errored", "idle"}, {"killed", "active"}, {"errored", ""},
+	} {
+		t.Run(tc.state+" "+tc.activity, func(t *testing.T) {
+			e := testManager(t)
+			e.cfg.HeartbeatInterval = time.Minute
+			spawnWatched(t, e, SpawnReq{ID: "head"})
+			long := time.Now().Add(-3 * time.Hour).Unix()
+			if err := e.st.AddSession(store.Session{ID: "orch", WorktreePath: t.TempDir(), TmuxName: "orch", Agent: "fake",
+				State: tc.state, Activity: tc.activity, ActivityTS: long, CreatedAt: long, Watcher: "head"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.m.Restore(context.Background(), "orch", RestoreOpts{}); err != nil {
+				t.Fatalf("Restore: %v", err)
+			}
+			if got, err := e.st.GetSession("orch"); err != nil || got.Activity != "" || got.ActivityTS != 0 {
+				t.Errorf("activity after restore = %q at %d (%v), want none", got.Activity, got.ActivityTS, err)
+			}
+			hb := heartbeat.New(e.st, nil, e.cfg, func(string) (activity.State, bool) { return "", false }, nil)
+			for range 2 {
+				if err := hb.Tick(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if rs, err := e.st.ListReminders("head", true); err != nil || len(rs) != 0 {
+				t.Errorf("notices = %+v (%v), want none", rs, err)
+			}
+		})
+	}
+}

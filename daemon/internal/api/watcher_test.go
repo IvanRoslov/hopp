@@ -26,3 +26,23 @@ func TestCreateSessionWatcher(t *testing.T) {
 		t.Errorf("unknown watcher: %d %q, want 400 watcher_unknown", code, ecode)
 	}
 }
+
+// A renamed agent keeps watching the sessions it started.
+func TestMoveRemindersMovesTheWatcher(t *testing.T) {
+	e := newAPIEnv(t)
+	dir := t.TempDir()
+	for _, body := range []map[string]any{
+		{"dir": dir, "id": "old"}, {"dir": dir, "id": "new"}, {"dir": dir, "id": "orch", "watcher": "old"},
+	} {
+		e.create(t, body)
+	}
+	if code := e.call(t, "POST", "/v1/reminders/move", map[string]any{"from": "old", "to": "new"}, nil); code != http.StatusNoContent {
+		t.Fatalf("move: %d", code)
+	}
+	var out struct {
+		Watcher string `json:"watcher"`
+	}
+	if code := e.call(t, "GET", "/v1/sessions/orch", nil, &out); code != http.StatusOK || out.Watcher != "new" {
+		t.Errorf("get orch: %d, watcher %q, want new", code, out.Watcher)
+	}
+}

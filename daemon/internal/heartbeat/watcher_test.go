@@ -389,3 +389,25 @@ func TestALaunchThatNeverBoundStallsFromItsCreation(t *testing.T) {
 	e.ticks(t, 4)
 	wantNotices(t, st, stalledText)
 }
+
+// The monitor reads a restored session's activity from its old journal, with
+// the old time. The hour counts from the restore all the same.
+func TestARestoredSessionStallsAnHourAfterTheRestore(t *testing.T) {
+	for name, act := range map[string]activity.State{"old journal": activity.Idle, "not polled yet": ""} {
+		t.Run(name, func(t *testing.T) {
+			e := newWatchEnv(t)
+			var ts int64
+			if act != "" {
+				ts = e.c.t.Add(-2 * time.Hour).Unix()
+			}
+			if err := e.st.UpdateSessionActivity("orch", string(act), ts); err != nil {
+				t.Fatal(err)
+			}
+			bus.New(e.st).Publish("session.restored", "orch", nil)
+			e.ticks(t, 12)
+			wantNotices(t, e.st)
+			e.ticks(t, 4)
+			wantNotices(t, e.st, stalledText)
+		})
+	}
+}

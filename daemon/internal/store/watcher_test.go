@@ -138,3 +138,43 @@ func TestReportToWatcherIsAllOrNothing(t *testing.T) {
 		t.Errorf("reported = %q though the notice was not stored", got)
 	}
 }
+
+func TestMoveRemindersMovesTheWatcherToo(t *testing.T) {
+	s := openTestStore(t)
+	for id, watcher := range map[string]string{"a": "old", "b": "other", "c": ""} {
+		if err := s.AddSession(Session{ID: id, WorktreePath: "/w", TmuxName: id, State: "running", Watcher: watcher}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.ReportToWatcher("a", WatchStalled, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MoveReminders("old", "new"); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{"a": "new", "b": "other", "c": ""} {
+		if got, _ := watchOf(t, s, id); got != want {
+			t.Errorf("watcher of %s = %q, want %q", id, got, want)
+		}
+	}
+	if _, got := watchOf(t, s, "a"); got != WatchStalled {
+		t.Errorf("reported = %q, want the report kept", got)
+	}
+}
+
+func TestMoveRemindersIsAllOrNothing(t *testing.T) {
+	s := openTestStore(t)
+	if err := s.AddSession(Session{ID: "a", WorktreePath: "/w", TmuxName: "a", State: "running", Watcher: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	id := mustAddReminder(t, s, Reminder{To: "old", Body: "x", DueAt: 1})
+	if _, err := s.db.Exec(`CREATE TRIGGER refuse BEFORE UPDATE OF watcher ON sessions BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MoveReminders("old", "new"); err == nil {
+		t.Fatal("MoveReminders succeeded without moving the watcher")
+	}
+	if r := mustReminder(t, s, id); r.To != "old" {
+		t.Errorf("reminder moved to %q though the watcher did not", r.To)
+	}
+}

@@ -132,6 +132,12 @@ func (m *Manager) Restore(ctx context.Context, id string, opts RestoreOpts) erro
 
 	m.captureClaudeLaunch(ctx, spec)
 	sess.State = "running"
+	// The stored activity belongs to the process that is gone. Kept, an
+	// "exited" would pass for the death of the new one, and an agent without a
+	// signal of its own would never leave it. Unknown makes the queue wait for
+	// the monitor's next look, as after a launch.
+	sess.Activity = ""
+	sess.ActivityTS = 0
 	if err := m.st.UpdateSession(sess); err != nil {
 		return err
 	}

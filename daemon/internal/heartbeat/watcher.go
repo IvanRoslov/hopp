@@ -56,13 +56,26 @@ func (h *Heartbeat) watchOne(s store.Session, children map[string][]store.Sessio
 	kind := deathOf(s)
 	switch s.WatchReported {
 	case "":
-		if kind == "" && h.stalled(s, tree, asking) {
-			kind = store.WatchStalled
+		if kind == "" && awaitsInput(s, tree, asking) {
+			quiet, err := h.quietFor(tree)
+			if err != nil {
+				return err
+			}
+			if quiet > watcherStall {
+				kind = store.WatchStalled
+			}
 		}
 	case store.WatchStalled:
 		// Death comes first: it is recent too, and must not pass for work.
 		if kind == "" {
-			if liveSession(s) && (working(s) || h.quietFor(tree) < watcherStall) {
+			if !liveSession(s) {
+				return nil
+			}
+			quiet, err := h.quietFor(tree)
+			if err != nil {
+				return err
+			}
+			if working(s) || quiet < watcherStall {
 				return h.st.ClearWatchReport(s.ID)
 			}
 			return nil
@@ -97,10 +110,10 @@ func deathOf(s store.Session) string {
 	return ""
 }
 
-// stalled reports whether the live session s, the root of tree, waits for
-// input while nothing has happened in tree for watcherStall, nobody in it is
-// at work and nobody waits for the human.
-func (h *Heartbeat) stalled(s store.Session, tree []store.Session, asking map[string]bool) bool {
+// awaitsInput reports whether the live session s, the root of tree, waits for
+// input while nobody in tree is at work or waits for the human. If it stays so
+// for watcherStall, s has stalled.
+func awaitsInput(s store.Session, tree []store.Session, asking map[string]bool) bool {
 	if !liveSession(s) {
 		return false
 	}
@@ -116,7 +129,7 @@ func (h *Heartbeat) stalled(s store.Session, tree []store.Session, asking map[st
 			return false
 		}
 	}
-	return h.quietFor(tree) > watcherStall
+	return true
 }
 
 // working reports whether s is at work now. An ended session keeps its last
@@ -142,17 +155,24 @@ func treeOf(s store.Session, children map[string][]store.Session) []store.Sessio
 }
 
 // quietFor is how long ago anything last happened in tree. Ended members count
-// too: the root may still be reading the result of one that just finished.
-func (h *Heartbeat) quietFor(tree []store.Session) time.Duration {
+// too: the root may still be reading the result of one that just finished. The
+// root's last launch counts as well, because the monitor may give a restored
+// session the time of its old journal.
+func (h *Heartbeat) quietFor(tree []store.Session) (time.Duration, error) {
 	var newest int64
 	for _, member := range tree {
 		newest = max(newest, member.ActivityTS)
 	}
+	launched, _, err := h.st.LastLaunchTS(tree[0].ID)
+	if err != nil {
+		return 0, fmt.Errorf("last launch: %w", err)
+	}
+	newest = max(newest, launched)
 	if newest == 0 {
-		// Never seen active: quiet since the root was created.
+		// Never seen active, and its launch event is no longer kept.
 		newest = tree[0].CreatedAt
 	}
-	return h.nowFunc().Sub(time.Unix(newest, 0))
+	return h.nowFunc().Sub(time.Unix(newest, 0)), nil
 }
 
 // recipientExists reports whether name is a session, in any state, or a

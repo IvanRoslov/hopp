@@ -161,8 +161,8 @@ func registerReminderRoutes(mux *http.ServeMux, d Deps) {
 		writeJSON(w, http.StatusOK, toReminderResponse(rem))
 	})
 
-	// POST .../move hands the open reminders of one name over to another, for
-	// a session that was renamed. The old name need not exist any more.
+	// POST .../move hands the open reminders of one name, and the sessions it
+	// watches, over to another, for a session that was renamed. The old name need not exist any more.
 	mux.HandleFunc("POST /v1/reminders/move", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			From string `json:"from"`

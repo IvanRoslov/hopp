@@ -268,12 +268,24 @@ func (s *Store) CancelReminder(id int64) error {
 	return err
 }
 
-// MoveReminders hands the open reminders of from over to to. A sent one goes
-// back to pending: its message is addressed to the old name.
+// MoveReminders hands over to to what from, renamed to it, still waits for: its
+// open reminders, and the sessions it watches, in one transaction. A sent
+// reminder goes back to pending: its message is addressed to the old name.
 func (s *Store) MoveReminders(from, to string) error {
-	if _, err := s.db.Exec(`UPDATE reminders SET to_session = ?, status = ?, message_id = 0 WHERE to_session = ? AND status IN (?, ?)`,
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op if committed
+	if _, err := tx.Exec(`UPDATE reminders SET to_session = ?, status = ?, message_id = 0 WHERE to_session = ? AND status IN (?, ?)`,
 		to, ReminderPending, from, ReminderPending, ReminderSent); err != nil {
 		return fmt.Errorf("move reminders: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE sessions SET watcher = ? WHERE watcher = ?`, to, from); err != nil {
+		return fmt.Errorf("move watched sessions: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit: %w", err)
 	}
 	return nil
 }
