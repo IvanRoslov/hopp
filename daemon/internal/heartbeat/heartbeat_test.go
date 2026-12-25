@@ -2,6 +2,7 @@ package heartbeat
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -401,6 +402,30 @@ func TestASecondDeathOfARestoredChildIsNews(t *testing.T) {
 	e.ticks(t, 3, 1)
 	bus.New(e.st).Publish("session.restored", "c1", nil)
 	e.ticks(t, 3, 2)
+}
+
+// A harness that reads its old journal shows a restored child idle since before
+// the restore. Its stall is a new one all the same.
+func TestARestoredChildWithItsOldJournalTimeIsNews(t *testing.T) {
+	for _, act := range []activity.State{activity.Idle, activity.Blocked, activity.WaitingInput} {
+		for _, seenEmpty := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, seen empty %v", act, seenEmpty), func(t *testing.T) {
+				e := newSummaryEnv(t)
+				since := e.c.t.Add(-2 * time.Hour).Unix()
+				e.set(t, "c1", act, 2*time.Hour)
+				e.ticks(t, 3, 1)
+				bus.New(e.st).Publish("session.restored", "c1", nil)
+				if seenEmpty {
+					e.set(t, "c1", "", 0)
+					e.ticks(t, 1, 1)
+				}
+				if err := e.st.UpdateSessionActivity("c1", string(act), since); err != nil {
+					t.Fatal(err)
+				}
+				e.ticks(t, 5, 2)
+			})
+		}
+	}
 }
 
 func TestAChildThatLeavesTheListIsNoNewsButItsNextStallIs(t *testing.T) {

@@ -42,10 +42,12 @@ type Heartbeat struct {
 	told map[string]map[string]toldStall
 }
 
-// stall identifies one stall of a child: its activity and the time that
-// activity is from, which stands still while the child does.
+// stall identifies one stall of a child: its activity, its last launch or
+// restore, and the time the activity is from, which stands still while the child
+// does (0 for exited, see stallOf).
 type stall struct {
 	activity string
+	launched int64
 	since    int64
 }
 
@@ -253,18 +255,20 @@ func (h *Heartbeat) settleTold(parentID string) (map[string]toldStall, error) {
 	return told, nil
 }
 
-// stallOf identifies the present stall of the stalled child c. The monitor
-// stamps an exited Claude session with the current time on every poll, so a
-// death is told from the next one by the launch it ended.
+// stallOf identifies the present stall of the stalled child c. The launch tells
+// a stall after a restore from the one before it, also in a harness that goes on
+// with the time of its old journal. An exited child has only the launch: the
+// monitor stamps a dead Claude session with the current time on every poll.
 func (h *Heartbeat) stallOf(c store.Session) (stall, error) {
-	if activity.State(c.Activity) != activity.Exited {
-		return stall{c.Activity, c.ActivityTS}, nil
-	}
 	launched, _, err := h.st.LastLaunchTS(c.ID)
 	if err != nil {
 		return stall{}, fmt.Errorf("last launch of %s: %w", c.ID, err)
 	}
-	return stall{c.Activity, launched}, nil
+	st := stall{activity: c.Activity, launched: launched}
+	if activity.State(c.Activity) != activity.Exited {
+		st.since = c.ActivityTS
+	}
+	return st, nil
 }
 
 // announce tells the bus and the queue about a message the daemon queued for
