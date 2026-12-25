@@ -57,7 +57,7 @@ func (h *Heartbeat) watchOne(s store.Session, children map[string][]store.Sessio
 	switch s.WatchReported {
 	case "":
 		if kind == "" && awaitsInput(s, tree, asking) {
-			quiet, err := h.quietFor(tree)
+			quiet, err := h.quietFor(tree, false)
 			if err != nil {
 				return err
 			}
@@ -71,7 +71,7 @@ func (h *Heartbeat) watchOne(s store.Session, children map[string][]store.Sessio
 			if !liveSession(s) {
 				return nil
 			}
-			quiet, err := h.quietFor(tree)
+			quiet, err := h.quietFor(tree, true)
 			if err != nil {
 				return err
 			}
@@ -157,10 +157,15 @@ func treeOf(s store.Session, children map[string][]store.Session) []store.Sessio
 // quietFor is how long ago anything last happened in tree. Ended members count
 // too: the root may still be reading the result of one that just finished. The
 // root's last launch counts as well, because the monitor may give a restored
-// session the time of its old journal.
-func (h *Heartbeat) quietFor(tree []store.Session) (time.Duration, error) {
+// session the time of its old journal. With onlyKnown a member whose activity is
+// empty does not count: the monitor stamps an unreadable journal with the
+// current time on every poll, which proves no work.
+func (h *Heartbeat) quietFor(tree []store.Session, onlyKnown bool) (time.Duration, error) {
 	var newest int64
 	for _, member := range tree {
+		if onlyKnown && member.Activity == "" {
+			continue
+		}
 		newest = max(newest, member.ActivityTS)
 	}
 	launched, _, err := h.st.LastLaunchTS(tree[0].ID)

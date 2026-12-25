@@ -411,3 +411,27 @@ func TestARestoredSessionStallsAnHourAfterTheRestore(t *testing.T) {
 		})
 	}
 }
+
+// The monitor stamps a session whose journal it cannot read with the current
+// time on every poll. That is not work, whoever in the tree it is.
+func TestAnUnreadableJournalDoesNotEndAStall(t *testing.T) {
+	for _, who := range []string{"orch", "g"} {
+		t.Run(who, func(t *testing.T) {
+			e := newWatchEnv(t)
+			before, err := e.st.GetSession(who)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.ticks(t, 1)
+			for range 3 {
+				e.set(t, who, "running", "", 0)
+				e.ticks(t, 1)
+			}
+			if err := e.st.UpdateSessionActivity(who, before.Activity, before.ActivityTS); err != nil {
+				t.Fatal(err)
+			}
+			e.ticks(t, 14)
+			wantNotices(t, e.st, stalledText)
+		})
+	}
+}
