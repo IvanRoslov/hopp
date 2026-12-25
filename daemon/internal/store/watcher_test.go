@@ -54,7 +54,7 @@ func TestReportToWatcher(t *testing.T) {
 	if err := s.AddSession(Session{ID: "a", WorktreePath: "/w", TmuxName: "a", State: "running", Watcher: "head"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, r := range [][3]string{{"a", "stalled", "first"}, {"a", "errored", "second"}, {"plain", "stalled", "nobody watches"}} {
+	for _, r := range [][3]string{{"a", "stalled", "first"}, {"a", "stalled", "second"}, {"plain", "stalled", "nobody watches"}} {
 		if err := s.ReportToWatcher(r[0], r[1], r[2]); err != nil {
 			t.Fatalf("ReportToWatcher %v: %v", r, err)
 		}
@@ -85,6 +85,41 @@ func TestReportToWatcher(t *testing.T) {
 	}
 	if n := count(t, s, `SELECT count(*) FROM reminders`); n != 2 {
 		t.Errorf("reminders = %d, want a second one after the clear", n)
+	}
+}
+
+// A death is news after a stall; nothing is news after a death.
+func TestReportToWatcherAfterAnEarlierReport(t *testing.T) {
+	for _, tc := range []struct {
+		first, second string
+		want          string
+		notices       int
+	}{
+		{"stalled", "stalled", "stalled", 1},
+		{"stalled", "errored", "errored", 2},
+		{"stalled", "exited", "exited", 2},
+		{"exited", "errored", "exited", 1},
+		{"errored", "exited", "errored", 1},
+		{"errored", "stalled", "errored", 1},
+		{"exited", "stalled", "exited", 1},
+	} {
+		t.Run(tc.first+" then "+tc.second, func(t *testing.T) {
+			s := openTestStore(t)
+			if err := s.AddSession(Session{ID: "a", WorktreePath: "/w", TmuxName: "a", State: "running", Watcher: "head"}); err != nil {
+				t.Fatal(err)
+			}
+			for _, kind := range []string{tc.first, tc.second} {
+				if err := s.ReportToWatcher("a", kind, kind); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, got := watchOf(t, s, "a"); got != tc.want {
+				t.Errorf("reported = %q, want %q", got, tc.want)
+			}
+			if n := count(t, s, `SELECT count(*) FROM reminders`); n != tc.notices {
+				t.Errorf("notices = %d, want %d", n, tc.notices)
+			}
+		})
 	}
 }
 

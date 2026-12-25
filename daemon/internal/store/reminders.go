@@ -24,6 +24,14 @@ const (
 	ReminderWatch = "watch"
 )
 
+// The kinds of trouble a session's watcher is told of. The first two are ways
+// to die.
+const (
+	WatchErrored = "errored"
+	WatchExited  = "exited"
+	WatchStalled = "stalled"
+)
+
 // MaxPendingReminders bounds the pending reminders of one recipient, against
 // an agent that sets them in a loop. A retry or a move may take a recipient
 // past it on purpose: losing a reminder is worse, and the limit only guards
@@ -272,8 +280,9 @@ func (s *Store) MoveReminders(from, to string) error {
 
 // ReportToWatcher leaves the session's watcher a notice due now and records
 // kind as reported, in one transaction, so a crash can neither repeat nor drop
-// it. It does nothing when something is already reported, or when the session
-// is gone or has no watcher.
+// it. It does nothing when the watcher already knows: a death is news after a
+// stall, but nothing is news after a death. Nor does it when the session is gone
+// or has no watcher.
 func (s *Store) ReportToWatcher(sessionID, kind, body string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -281,8 +290,10 @@ func (s *Store) ReportToWatcher(sessionID, kind, body string) error {
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op if committed
 	var watcher string
-	err = tx.QueryRow(`UPDATE sessions SET watch_reported = ? WHERE id = ? AND watch_reported = '' AND watcher <> '' RETURNING watcher`,
-		kind, sessionID).Scan(&watcher)
+	err = tx.QueryRow(`UPDATE sessions SET watch_reported = ?
+		 WHERE id = ? AND watcher <> '' AND (watch_reported = '' OR (watch_reported = ? AND ? <> ?))
+		 RETURNING watcher`,
+		kind, sessionID, WatchStalled, kind, WatchStalled).Scan(&watcher)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

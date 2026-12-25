@@ -3,7 +3,10 @@ package session
 import (
 	"context"
 	"testing"
+	"time"
 
+	"github.com/IvanRoslov/hopp/internal/activity"
+	"github.com/IvanRoslov/hopp/internal/heartbeat"
 	"github.com/IvanRoslov/hopp/internal/store"
 )
 
@@ -58,7 +61,9 @@ func TestSpawnUnknownWatcherRefused(t *testing.T) {
 	}
 }
 
-func TestRestoreKeepsTheWatcher(t *testing.T) {
+// The restored session starts a new episode: if it dies again before the next
+// sweep, its watcher must hear of it.
+func TestRestoreKeepsTheWatcherAndClearsTheReport(t *testing.T) {
 	e := testManager(t)
 	spawnWatched(t, e, SpawnReq{ID: "head"})
 	spawnWatched(t, e, SpawnReq{ID: "orch", Watcher: "head"})
@@ -73,7 +78,40 @@ func TestRestoreKeepsTheWatcher(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Watcher != "head" || got.WatchReported != "errored" {
-		t.Errorf("after restore = %q %q, want head errored", got.Watcher, got.WatchReported)
+	if got.Watcher != "head" || got.WatchReported != "" {
+		t.Errorf("after restore = %q %q, want head and no report", got.Watcher, got.WatchReported)
+	}
+}
+
+func TestASessionThatDiesAgainAfterARestoreIsReportedAgain(t *testing.T) {
+	e := testManager(t)
+	e.cfg.HeartbeatInterval = time.Minute
+	spawnWatched(t, e, SpawnReq{ID: "head"})
+	spawnWatched(t, e, SpawnReq{ID: "orch", Watcher: "head"})
+	hb := heartbeat.New(e.st, nil, e.cfg, func(string) (activity.State, bool) { return "", false }, nil)
+
+	for i := range 2 {
+		if i > 0 {
+			// No sweep sees it live.
+			if err := e.m.Restore(context.Background(), "orch", RestoreOpts{}); err != nil {
+				t.Fatalf("Restore: %v", err)
+			}
+		}
+		e.rt.Die("orch")
+		if err := e.st.UpdateSessionState("orch", "errored"); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if err := hb.Tick(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rs, err := e.st.ListReminders("head", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rs) != i+1 {
+			t.Fatalf("notices after death %d = %+v, want %d", i+1, rs, i+1)
+		}
 	}
 }

@@ -325,3 +325,67 @@ func TestOneFailedWatchReportDoesNotStopTheOthers(t *testing.T) {
 	e.ticks(t, 1)
 	wantNotices(t, st, stalledText)
 }
+
+// A burst of work too short for any sweep to see it still ends the episode,
+// whoever in the tree did it.
+func TestWorkBetweenTwoSweepsStartsANewEpisode(t *testing.T) {
+	for _, who := range []string{"orch", "g"} {
+		t.Run(who, func(t *testing.T) {
+			e := newWatchEnv(t)
+			e.ticks(t, 1)
+			// It worked for two minutes and has been idle again for one.
+			e.set(t, who, "running", activity.Idle, time.Minute)
+			e.ticks(t, 11)
+			wantNotices(t, e.st, stalledText)
+			e.ticks(t, 4)
+			wantNotices(t, e.st, stalledText, stalledText)
+		})
+	}
+}
+
+func TestAnAskAfterANoticeDoesNotStartANewEpisode(t *testing.T) {
+	e := newWatchEnv(t)
+	e.ticks(t, 1)
+	id, err := e.st.AddAsk(store.Ask{FromSession: "g", Body: "?", Status: store.AskOpen})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.ticks(t, 2)
+	if _, err := e.st.WithdrawAsk(id, "", time.Now().Unix()); err != nil {
+		t.Fatal(err)
+	}
+	e.ticks(t, 15)
+	wantNotices(t, e.st, stalledText)
+}
+
+func TestADeathAfterAStallIsReportedOnceMore(t *testing.T) {
+	for name, tc := range map[string]struct {
+		state string
+		act   activity.State
+	}{"errored": {"errored", activity.Idle}, "exited": {"running", activity.Exited}} {
+		t.Run(name, func(t *testing.T) {
+			e := newWatchEnv(t)
+			e.ticks(t, 2)
+			// The death itself is fresh, and must not pass for work.
+			e.set(t, "orch", tc.state, tc.act, 0)
+			e.ticks(t, 3)
+			wantNotices(t, e.st, stalledText, endedText(name))
+		})
+	}
+}
+
+// A launch that never reported any activity: nothing says it works.
+func TestALaunchThatNeverBoundStallsFromItsCreation(t *testing.T) {
+	st := openTestStore(t)
+	c := &clock{t: time.Now()}
+	addSession(t, st, "head", "", "running", "idle", 0)
+	if err := st.AddSession(store.Session{ID: "orch", WorktreePath: "/wt", TmuxName: "orch", State: "running",
+		CreatedAt: c.t.Unix(), Watcher: "head"}); err != nil {
+		t.Fatal(err)
+	}
+	e := watchEnv{st: st, c: c, hb: watchBeat(st, c)}
+	e.ticks(t, 12)
+	wantNotices(t, st)
+	e.ticks(t, 4)
+	wantNotices(t, st, stalledText)
+}

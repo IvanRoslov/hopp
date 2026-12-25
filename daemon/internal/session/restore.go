@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 
 	"github.com/IvanRoslov/hopp/internal/agent"
@@ -133,6 +134,12 @@ func (m *Manager) Restore(ctx context.Context, id string, opts RestoreOpts) erro
 	sess.State = "running"
 	if err := m.st.UpdateSession(sess); err != nil {
 		return err
+	}
+	// A restored session starts afresh: if it dies again before the heartbeat
+	// has seen it live, its watcher must still hear of it. The session runs by
+	// now, so a failure here does not fail the restore.
+	if err := m.st.ClearWatchReport(id); err != nil {
+		slog.Error("restore: clear watch report", "session", id, "error", err)
 	}
 	m.bus.Publish("session.restored", id, nil)
 	if queuedFirst && m.wake != nil {

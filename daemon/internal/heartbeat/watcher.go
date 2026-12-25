@@ -15,16 +15,11 @@ import (
 // so that the parent has had time to act on its own summary.
 const watcherStall = 60 * time.Minute
 
-// The kinds of trouble a watcher is told of, as stored in watch_reported.
-const (
-	watchErrored = "errored"
-	watchExited  = "exited"
-	watchStalled = "stalled"
-)
-
 // tickWatchers tells the watcher of each session that died or stalled. What
 // was told is stored with the session, so each episode is told once, across
-// restarts too.
+// restarts too. An episode ends when anything in the session's tree works again,
+// also when that was too short for a sweep to see, or when a dead session is
+// live again; a session that dies after a stall is reported once more.
 func (h *Heartbeat) tickWatchers() error {
 	sessions, err := h.st.ListSessions(store.SessionFilter{All: true})
 	if err != nil {
@@ -54,20 +49,35 @@ func (h *Heartbeat) tickWatchers() error {
 	return nil
 }
 
-// watchOne ends the reported episode of a session that is well again, or
-// reports a new one.
+// watchOne reports what is newly wrong with s, or ends the reported episode of
+// a session that is well again.
 func (h *Heartbeat) watchOne(s store.Session, children map[string][]store.Session, asking map[string]bool) error {
-	if s.WatchReported != "" {
-		if episodeOver(s) {
+	tree := treeOf(s, children)
+	kind := deathOf(s)
+	switch s.WatchReported {
+	case "":
+		if kind == "" && h.stalled(s, tree, asking) {
+			kind = store.WatchStalled
+		}
+	case store.WatchStalled:
+		// Death comes first: it is recent too, and must not pass for work.
+		if kind == "" {
+			if liveSession(s) && (working(s) || h.quietFor(tree) < watcherStall) {
+				return h.st.ClearWatchReport(s.ID)
+			}
+			return nil
+		}
+	default:
+		// It had died. Whatever follows is the same death until it is live again.
+		if kind == "" && liveSession(s) {
 			return h.st.ClearWatchReport(s.ID)
 		}
 		return nil
 	}
-
-	kind := h.troubleOf(s, children, asking)
 	if kind == "" {
 		return nil
 	}
+
 	exists, err := h.recipientExists(s.Watcher)
 	if err != nil || !exists {
 		return err
@@ -75,68 +85,74 @@ func (h *Heartbeat) watchOne(s store.Session, children map[string][]store.Sessio
 	return h.st.ReportToWatcher(s.ID, kind, watchNotice(s.ID, kind))
 }
 
-// episodeOver reports whether the trouble s was reported for has ended: it
-// works again, or it had died and is live again.
-func episodeOver(s store.Session) bool {
-	if !liveSession(s) {
-		return false
-	}
-	switch activity.State(s.Activity) {
-	case activity.Active:
-		return true
-	case activity.Exited:
-		return false
-	}
-	return s.WatchReported == watchErrored || s.WatchReported == watchExited
-}
-
-// troubleOf returns what is wrong with s, or "". A killed or done session was
-// closed on purpose and is never in trouble.
-func (h *Heartbeat) troubleOf(s store.Session, children map[string][]store.Session, asking map[string]bool) string {
-	if s.State == "errored" {
-		return watchErrored
-	}
-	if !liveSession(s) {
-		return ""
-	}
-	switch activity.State(s.Activity) {
-	case activity.Exited:
-		return watchExited
-	case activity.Idle, activity.Blocked, activity.WaitingInput:
-		if h.treeStalled(s, children, asking) {
-			return watchStalled
-		}
+// deathOf returns how s died, or "". A killed or done session was closed on
+// purpose, which is no trouble.
+func deathOf(s store.Session) string {
+	switch {
+	case s.State == "errored":
+		return store.WatchErrored
+	case liveSession(s) && activity.State(s.Activity) == activity.Exited:
+		return store.WatchExited
 	}
 	return ""
 }
 
-// treeStalled reports whether nothing has happened in s and its descendants
-// for watcherStall, and none of them waits for the human. Ended descendants
-// count too: s may still be reading the result of one that just finished.
-func (h *Heartbeat) treeStalled(s store.Session, children map[string][]store.Session, asking map[string]bool) bool {
-	var newest int64
-	// seen guards against a cycle of parents.
-	seen := map[string]bool{s.ID: true}
-	for tree := []store.Session{s}; len(tree) > 0; tree = tree[1:] {
-		member := tree[0]
-		// An ended session keeps its last activity, so only a live one is at work.
-		working := liveSession(member) && activity.State(member.Activity) == activity.Active
-		if working || asking[member.ID] {
+// stalled reports whether the live session s, the root of tree, waits for
+// input while nothing has happened in tree for watcherStall, nobody in it is
+// at work and nobody waits for the human.
+func (h *Heartbeat) stalled(s store.Session, tree []store.Session, asking map[string]bool) bool {
+	if !liveSession(s) {
+		return false
+	}
+	switch activity.State(s.Activity) {
+	case activity.Idle, activity.Blocked, activity.WaitingInput:
+	case "":
+		// Unknown, as after a launch that never came up: nothing says it works.
+	default:
+		return false
+	}
+	for _, member := range tree {
+		if working(member) || asking[member.ID] {
 			return false
 		}
-		newest = max(newest, member.ActivityTS)
-		for _, c := range children[member.ID] {
+	}
+	return h.quietFor(tree) > watcherStall
+}
+
+// working reports whether s is at work now. An ended session keeps its last
+// activity, so only a live one can be.
+func working(s store.Session) bool {
+	return liveSession(s) && activity.State(s.Activity) == activity.Active
+}
+
+// treeOf returns s and all its descendants, s first.
+func treeOf(s store.Session, children map[string][]store.Session) []store.Session {
+	tree := []store.Session{s}
+	// seen guards against a cycle of parents.
+	seen := map[string]bool{s.ID: true}
+	for i := 0; i < len(tree); i++ {
+		for _, c := range children[tree[i].ID] {
 			if !seen[c.ID] {
 				seen[c.ID] = true
 				tree = append(tree, c)
 			}
 		}
 	}
-	if newest == 0 {
-		// Never seen active: it has been quiet since it was created.
-		newest = s.CreatedAt
+	return tree
+}
+
+// quietFor is how long ago anything last happened in tree. Ended members count
+// too: the root may still be reading the result of one that just finished.
+func (h *Heartbeat) quietFor(tree []store.Session) time.Duration {
+	var newest int64
+	for _, member := range tree {
+		newest = max(newest, member.ActivityTS)
 	}
-	return h.nowFunc().Sub(time.Unix(newest, 0)) > watcherStall
+	if newest == 0 {
+		// Never seen active: quiet since the root was created.
+		newest = tree[0].CreatedAt
+	}
+	return h.nowFunc().Sub(time.Unix(newest, 0))
 }
 
 // recipientExists reports whether name is a session, in any state, or a
@@ -152,7 +168,7 @@ func (h *Heartbeat) recipientExists(name string) (bool, error) {
 // watchNotice is what the watcher reads. The commands it names are advice: the
 // daemon does not know whether the session works on a task.
 func watchNotice(id, kind string) string {
-	if kind == watchStalled {
+	if kind == store.WatchStalled {
 		return fmt.Sprintf("Session %s and its workers have been idle for over an hour. It may be finished or stuck: check it with hopp chat %s, then write to it or close the task.", id, id)
 	}
 	return fmt.Sprintf("Session %s ended with an error (%s). See it with hopp ls --all and hopp task ls; restart it or tell the human.", id, kind)

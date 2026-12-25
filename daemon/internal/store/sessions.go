@@ -39,7 +39,7 @@ type Session struct {
 	// empty means nobody.
 	Watcher string
 	// WatchReported is the kind of trouble the watcher was last told of; empty
-	// means none since the session last worked. Once the session is stored,
+	// means none in the current episode. Once the session is stored,
 	// only ReportToWatcher and ClearWatchReport write it.
 	WatchReported string
 	CreatedAt     int64
