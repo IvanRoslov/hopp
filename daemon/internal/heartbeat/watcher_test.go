@@ -435,3 +435,29 @@ func TestAnUnreadableJournalDoesNotEndAStall(t *testing.T) {
 		})
 	}
 }
+
+// An orchestrator that answers each summary with a short turn: while the
+// summary repeated itself, the answers kept the tree fresh for ever.
+func TestAnOrchestratorThatAnswersItsSummaryStillStalls(t *testing.T) {
+	st := openTestStore(t)
+	c := &clock{t: time.Now()}
+	addSession(t, st, "head", "", "running", "idle", c.t.Unix())
+	addWatched(t, st, "orch", "head", c.t.Unix())
+	addSession(t, st, "w", "orch", "running", "idle", c.t.Unix())
+	e := watchEnv{st: st, c: c, hb: watchBeat(st, c)}
+
+	answered := 0
+	for range 4 * 60 / 5 {
+		e.ticks(t, 1)
+		msgs := messagesTo(t, st, "orch")
+		if len(msgs) > answered {
+			answered = len(msgs)
+			setStatus(t, st, lastMessage(t, st, "orch").ID, "delivered")
+			e.set(t, "orch", "running", activity.Idle, 0)
+		}
+	}
+	if answered != 1 {
+		t.Errorf("%d summaries in four hours, want 1", answered)
+	}
+	wantNotices(t, st, stalledText)
+}

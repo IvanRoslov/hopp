@@ -227,7 +227,12 @@ func TestAntiSpam(t *testing.T) {
 	if msgs := messagesTo(t, st, "p"); len(msgs) != 1 {
 		t.Fatalf("expected 1 message after two ticks within interval, got %d", len(msgs))
 	}
-	// Past the interval the summary is sent again.
+	// News within the interval waits until it has passed.
+	addSession(t, st, "c2", "p", "running", "idle", stale())
+	tick(t, hb)
+	if msgs := messagesTo(t, st, "p"); len(msgs) != 1 {
+		t.Fatalf("expected the news to wait for the interval, got %d messages", len(msgs))
+	}
 	hb.nowFunc = func() time.Time { return now.Add(6 * time.Minute) }
 	tick(t, hb)
 	if msgs := messagesTo(t, st, "p"); len(msgs) != 2 {
@@ -302,5 +307,198 @@ func TestNoSummaryWhileTheHumanIsAsked(t *testing.T) {
 				t.Fatalf("messages = %+v, want one once the ask is answered", msgs)
 			}
 		})
+	}
+}
+
+// summaryEnv is an idle parent "p" with one child "c1", idle for two hours.
+type summaryEnv struct {
+	st *store.Store
+	c  *clock
+	hb *Heartbeat
+}
+
+func newSummaryEnv(t *testing.T) summaryEnv {
+	t.Helper()
+	st, c := openTestStore(t), newClock()
+	addSession(t, st, "p", "", "running", "idle", 0)
+	addSession(t, st, "c1", "p", "running", "idle", c.t.Add(-2*time.Hour).Unix())
+	return summaryEnv{st: st, c: c, hb: reminderBeat(st, c, unknownActivity, noWake)}
+}
+
+func (e summaryEnv) set(t *testing.T, id string, act activity.State, ago time.Duration) {
+	t.Helper()
+	if err := e.st.UpdateSessionActivity(id, string(act), e.c.t.Add(-ago).Unix()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ticks runs n sweeps, each past the interval, and checks how many summaries
+// p has been sent so far.
+func (e summaryEnv) ticks(t *testing.T, n, want int) {
+	t.Helper()
+	for range n {
+		tick(t, e.hb)
+		e.c.advance(testConfig().HeartbeatInterval + time.Second)
+	}
+	if msgs := messagesTo(t, e.st, "p"); len(msgs) != want {
+		t.Fatalf("%d summaries, want %d: %+v", len(msgs), want, msgs)
+	}
+}
+
+func TestTheSameStallIsSummedUpOnce(t *testing.T) {
+	for _, act := range []activity.State{activity.Idle, activity.Blocked, activity.WaitingInput, activity.Exited} {
+		t.Run(string(act), func(t *testing.T) {
+			e := newSummaryEnv(t)
+			e.set(t, "c1", act, 2*time.Hour)
+			e.ticks(t, 1, 1)
+			if act == activity.Exited {
+				// The monitor stamps a dead Claude root anew on every poll.
+				for range 5 {
+					e.set(t, "c1", act, 0)
+					e.ticks(t, 1, 1)
+				}
+			}
+			e.ticks(t, 20, 1)
+		})
+	}
+}
+
+func TestANewStallIsSummedUpWithTheOldOnes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*testing.T, summaryEnv)
+		lines  []string
+	}{
+		"another child stalls": {func(t *testing.T, e summaryEnv) {
+			addSession(t, e.st, "c2", "p", "running", "blocked", e.c.t.Add(-20*time.Minute).Unix())
+		}, []string{"- c1: idle", "- c2: blocked"}},
+		// Too short for a sweep to see: only the time moved.
+		"it worked and stalled again": {func(t *testing.T, e summaryEnv) {
+			e.set(t, "c1", activity.Idle, 16*time.Minute)
+		}, []string{"- c1: idle"}},
+		"idle to exited": {func(t *testing.T, e summaryEnv) {
+			e.set(t, "c1", activity.Exited, 0)
+		}, []string{"- c1: exited"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newSummaryEnv(t)
+			e.ticks(t, 3, 1)
+			tc.change(t, e)
+			e.ticks(t, 5, 2)
+			body := lastMessage(t, e.st, "p").Body
+			for _, line := range tc.lines {
+				if !strings.Contains(body, line) {
+					t.Errorf("body = %q, lacks %q", body, line)
+				}
+			}
+		})
+	}
+}
+
+// A child that was restored and died again between two sweeps is news.
+func TestASecondDeathOfARestoredChildIsNews(t *testing.T) {
+	e := newSummaryEnv(t)
+	e.set(t, "c1", activity.Exited, 0)
+	e.ticks(t, 3, 1)
+	bus.New(e.st).Publish("session.restored", "c1", nil)
+	e.ticks(t, 3, 2)
+}
+
+func TestAChildThatLeavesTheListIsNoNewsButItsNextStallIs(t *testing.T) {
+	e := newSummaryEnv(t)
+	addSession(t, e.st, "c2", "p", "running", "exited", 0)
+	e.ticks(t, 2, 1)
+	e.set(t, "c2", activity.Active, 0)
+	e.ticks(t, 2, 1)
+	e.set(t, "c2", activity.Exited, 0)
+	e.ticks(t, 2, 2)
+}
+
+// While a journal cannot be read the activity is empty. The stall it had is
+// still the same one when the journal can be read again.
+func TestAnUnreadableJournalDoesNotRepeatTheSummary(t *testing.T) {
+	e := newSummaryEnv(t)
+	since := e.c.t.Add(-2 * time.Hour).Unix()
+	e.ticks(t, 1, 1)
+	e.set(t, "c1", "", 0)
+	e.ticks(t, 1, 1)
+	if err := e.st.UpdateSessionActivity("c1", string(activity.Idle), since); err != nil {
+		t.Fatal(err)
+	}
+	e.ticks(t, 3, 1)
+}
+
+func TestASummaryThatDidNotArriveIsSentAgain(t *testing.T) {
+	for _, status := range []string{"queued", "delivering", "accepted", "delivered"} {
+		t.Run(status, func(t *testing.T) {
+			e := newSummaryEnv(t)
+			e.ticks(t, 1, 1)
+			setStatus(t, e.st, lastMessage(t, e.st, "p").ID, status)
+			e.ticks(t, 3, 1)
+		})
+	}
+	t.Run("failed", func(t *testing.T) {
+		e := newSummaryEnv(t)
+		e.ticks(t, 1, 1)
+		setStatus(t, e.st, lastMessage(t, e.st, "p").ID, "failed")
+		e.ticks(t, 3, 2)
+	})
+	t.Run("gone", func(t *testing.T) {
+		e := newSummaryEnv(t)
+		e.ticks(t, 1, 1)
+		if err := e.st.PurgeOld(time.Now().Add(time.Hour).Unix()); err != nil {
+			t.Fatal(err)
+		}
+		e.ticks(t, 3, 1)
+	})
+	// Only what the lost summary was first to tell is told again.
+	t.Run("the news was over before the failure was seen", func(t *testing.T) {
+		e := newSummaryEnv(t)
+		e.ticks(t, 1, 1)
+		setStatus(t, e.st, lastMessage(t, e.st, "p").ID, "delivered")
+		addSession(t, e.st, "c2", "p", "running", "exited", 0)
+		e.ticks(t, 1, 2)
+		setStatus(t, e.st, lastMessage(t, e.st, "p").ID, "failed")
+		e.set(t, "c2", activity.Active, 0)
+		e.ticks(t, 3, 2)
+	})
+}
+
+func TestAHeldBackSummaryIsSentLater(t *testing.T) {
+	e := newSummaryEnv(t)
+	state := activity.Active
+	e.hb.getActivity = func(string) (activity.State, bool) { return state, true }
+	e.ticks(t, 3, 0)
+	state = activity.Idle
+	e.ticks(t, 3, 1)
+
+	id, err := e.st.AddAsk(store.Ask{FromSession: "p", Body: "?", Status: store.AskOpen})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.set(t, "c1", activity.Exited, 0)
+	e.ticks(t, 3, 1)
+	if _, err := e.st.WithdrawAsk(id, "", e.c.t.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	e.ticks(t, 3, 2)
+}
+
+// What was told is dropped with the session it is about.
+func TestTheHeartbeatForgetsSessionsThatAreGone(t *testing.T) {
+	e := newSummaryEnv(t)
+	e.ticks(t, 1, 1)
+	if err := e.st.UpdateSessionState("c1", "killed"); err != nil {
+		t.Fatal(err)
+	}
+	e.ticks(t, 1, 1)
+	if n := len(e.hb.told["p"]); n != 0 {
+		t.Errorf("%d children remembered, want none", n)
+	}
+	if err := e.st.UpdateSessionState("p", "killed"); err != nil {
+		t.Fatal(err)
+	}
+	e.ticks(t, 1, 1)
+	if len(e.hb.told) != 0 || len(e.hb.lastSent) != 0 {
+		t.Errorf("told = %v, lastSent = %v, want both empty", e.hb.told, e.hb.lastSent)
 	}
 }

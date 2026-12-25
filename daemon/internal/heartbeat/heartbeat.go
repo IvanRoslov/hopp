@@ -8,8 +8,10 @@ package heartbeat
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +35,25 @@ type Heartbeat struct {
 
 	mu       sync.Mutex
 	lastSent map[string]time.Time
+
+	// told holds, per live parent and child, the stall the parent was last
+	// told of. It is kept in memory only, so a daemon restart costs one extra
+	// summary, and only Tick touches it.
+	told map[string]map[string]toldStall
+}
+
+// stall identifies one stall of a child: its activity and the time that
+// activity is from, which stands still while the child does.
+type stall struct {
+	activity string
+	since    int64
+}
+
+// toldStall is a stall and the summary that told of it; messageID is 0 once
+// that summary is known to have arrived.
+type toldStall struct {
+	stall
+	messageID int64
 }
 
 // New builds a Heartbeat. getActivity is typically Monitor.Activity; wake is
@@ -48,6 +69,7 @@ func New(st *store.Store, b *bus.Bus, cfg *config.Config, getActivity func(sessi
 		wake:        wake,
 		nowFunc:     time.Now,
 		lastSent:    make(map[string]time.Time),
+		told:        make(map[string]map[string]toldStall),
 	}
 }
 
@@ -96,6 +118,7 @@ func (h *Heartbeat) Tick(ctx context.Context) error {
 		return fmt.Errorf("list sessions: %w", err)
 	}
 
+	h.forgetParents(parents)
 	for _, parent := range parents {
 		if err := h.tickOne(parent); err != nil {
 			slog.Error("heartbeat: tick parent", "parent", parent.ID, "error", err)
@@ -107,8 +130,23 @@ func (h *Heartbeat) Tick(ctx context.Context) error {
 	return nil
 }
 
-// tickOne evaluates and, if warranted, sends a summary to a single parent
-// session.
+// forgetParents drops what is remembered of parents that are no longer live.
+func (h *Heartbeat) forgetParents(live []store.Session) {
+	ids := make(map[string]bool, len(live))
+	for _, s := range live {
+		ids[s.ID] = true
+	}
+	gone := func(id string) bool { return !ids[id] }
+	maps.DeleteFunc(h.told, func(id string, _ map[string]toldStall) bool { return gone(id) })
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	maps.DeleteFunc(h.lastSent, func(id string, _ time.Time) bool { return gone(id) })
+}
+
+// tickOne sends a single parent session a summary of all its stalled children
+// when at least one of them is news to it. A parent that answers a summary
+// without changing anything would otherwise be woken, and keep its tree looking
+// busy, for ever.
 func (h *Heartbeat) tickOne(parent store.Session) error {
 	children, err := h.st.ListSessions(store.SessionFilter{Parent: parent.ID, All: true})
 	if err != nil {
@@ -116,14 +154,38 @@ func (h *Heartbeat) tickOne(parent store.Session) error {
 	}
 
 	now := h.nowFunc()
+	told, err := h.settleTold(parent.ID)
+	if err != nil {
+		return err
+	}
 	var stalledLines []string
+	still := make(map[string]toldStall)
+	news := make(map[string]stall)
 	for _, c := range children {
-		if line, stalled := stalledChildLine(c, now, h.cfg.ChildStallThreshold); stalled {
-			stalledLines = append(stalledLines, line)
+		before, known := told[c.ID]
+		line, stalled := stalledChildLine(c, now, h.cfg.ChildStallThreshold)
+		if !stalled {
+			// An empty activity says only that it cannot be read now, so the
+			// stall may be the same one when it can.
+			if known && liveSession(c) && c.Activity == "" {
+				still[c.ID] = before
+			}
+			continue
+		}
+		stalledLines = append(stalledLines, line)
+		st, err := h.stallOf(c)
+		if err != nil {
+			return err
+		}
+		if known && before.stall == st {
+			still[c.ID] = before
+		} else {
+			news[c.ID] = st
 		}
 	}
+	h.told[parent.ID] = still
 
-	if len(stalledLines) == 0 {
+	if len(news) == 0 {
 		return nil
 	}
 
@@ -147,8 +209,12 @@ func (h *Heartbeat) tickOne(parent store.Session) error {
 	}
 
 	body := buildSummary(parent.ID, stalledLines)
-	if _, err := h.st.AddMessage(store.Message{ToSession: parent.ID, Body: body}); err != nil {
+	msgID, err := h.st.AddMessage(store.Message{ToSession: parent.ID, Body: body})
+	if err != nil {
 		return fmt.Errorf("enqueue summary message: %w", err)
+	}
+	for id, st := range news {
+		still[id] = toldStall{stall: st, messageID: msgID}
 	}
 	h.announce(parent.ID)
 
@@ -163,6 +229,42 @@ func (h *Heartbeat) tickOne(parent store.Session) error {
 	}
 
 	return nil
+}
+
+// settleTold returns what the parent was told, without the stalls whose
+// summary failed or is no longer stored. One still on its way counts as told.
+func (h *Heartbeat) settleTold(parentID string) (map[string]toldStall, error) {
+	told := h.told[parentID]
+	for id, t := range told {
+		if t.messageID == 0 {
+			continue
+		}
+		m, err := h.st.GetMessage(t.messageID)
+		switch {
+		case errors.Is(err, store.ErrNotFound), err == nil && m.Status == "failed":
+			delete(told, id)
+		case err != nil:
+			return nil, fmt.Errorf("get summary message: %w", err)
+		case m.Status == "delivered":
+			t.messageID = 0
+			told[id] = t
+		}
+	}
+	return told, nil
+}
+
+// stallOf identifies the present stall of the stalled child c. The monitor
+// stamps an exited Claude session with the current time on every poll, so a
+// death is told from the next one by the launch it ended.
+func (h *Heartbeat) stallOf(c store.Session) (stall, error) {
+	if activity.State(c.Activity) != activity.Exited {
+		return stall{c.Activity, c.ActivityTS}, nil
+	}
+	launched, _, err := h.st.LastLaunchTS(c.ID)
+	if err != nil {
+		return stall{}, fmt.Errorf("last launch of %s: %w", c.ID, err)
+	}
+	return stall{c.Activity, launched}, nil
 }
 
 // announce tells the bus and the queue about a message the daemon queued for
