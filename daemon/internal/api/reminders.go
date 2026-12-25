@@ -27,12 +27,13 @@ type reminderResponse struct {
 	Source    string `json:"source"`
 	Status    string `json:"status"`
 	DueAt     int64  `json:"due_at"`
+	Attempts  int    `json:"attempts"` // failed sends of the current occurrence
 	CreatedAt int64  `json:"created_at"`
 }
 
 func toReminderResponse(r store.Reminder) reminderResponse {
 	return reminderResponse{ID: r.ID, To: r.To, From: r.From, Body: r.Body, Every: r.Every, Source: r.Source,
-		Status: r.Status, DueAt: r.DueAt, CreatedAt: r.CreatedAt}
+		Status: r.Status, DueAt: r.DueAt, Attempts: r.Attempts, CreatedAt: r.CreatedAt}
 }
 
 // registerReminderRoutes serves reminders; the heartbeat delivers them. The
@@ -161,8 +162,8 @@ func registerReminderRoutes(mux *http.ServeMux, d Deps) {
 		writeJSON(w, http.StatusOK, toReminderResponse(rem))
 	})
 
-	// POST .../move hands the open reminders of one name, and the sessions it
-	// watches, over to another, for a session that was renamed. The old name
+	// POST .../move hands the open reminders of one name, those it set and the
+	// sessions it watches over to another, for a session that was renamed. The old name
 	// need not exist any more.
 	mux.HandleFunc("POST /v1/reminders/move", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

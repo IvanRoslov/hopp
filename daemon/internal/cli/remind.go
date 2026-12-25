@@ -24,7 +24,20 @@ type reminderView struct {
 	Source    string `json:"source"`
 	Status    string `json:"status"`
 	DueAt     int64  `json:"due_at"`
+	Attempts  int    `json:"attempts"`
 	CreatedAt int64  `json:"created_at"`
+}
+
+// setter names who set the reminder. The brackets keep the two that are no
+// session apart from session ids.
+func (r reminderView) setter() string {
+	switch {
+	case r.Source == "watch":
+		return "(daemon)"
+	case r.From == "":
+		return "(terminal)"
+	}
+	return r.From
 }
 
 // localTime renders a reminder's time as --at takes it.
@@ -140,8 +153,9 @@ func newRemindersCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "reminders",
 		Short: "List open reminders (your own inside a session, unless --all)",
-		Long: "Lists the reminders that have not finished, soonest first. Inside a session they are that\n" +
-			"session's own; --all lists everyone's, as does running it outside a session.\n" +
+		Long: "Lists the reminders that have not finished, soonest first, with who set each and how\n" +
+			"often sending it has failed. Inside a session they are that session's own; --all lists\n" +
+			"everyone's, as does running it outside a session.\n" +
 			"`hopp reminders cancel <id>...` cancels reminders.",
 		Example: "  hopp reminders\n  hopp reminders --all\n  hopp reminders cancel 3 4",
 		Args:    cobra.NoArgs,
@@ -168,10 +182,14 @@ func newRemindersCmd() *cobra.Command {
 				return err
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "ID\tDUE\tREPEAT\tTO\tSTATUS\tSOURCE\tTEXT")
+			fmt.Fprintln(tw, "ID\tDUE\tREPEAT\tFROM\tTO\tSTATUS\tSOURCE\tTEXT")
 			for _, r := range resp.Reminders {
-				fmt.Fprintf(tw, "#%d\t%s\t%s\t%s\t%s\t%s\t%s\n", r.ID, localTime(r.DueAt), dash(r.Every), r.To,
-					r.Status, r.Source, cutLine(r.Body, 80))
+				status := r.Status
+				if r.Attempts > 0 {
+					status += fmt.Sprintf(", %d failed", r.Attempts)
+				}
+				fmt.Fprintf(tw, "#%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.ID, localTime(r.DueAt), dash(r.Every), r.setter(), r.To,
+					status, r.Source, cutLine(r.Body, 80))
 			}
 			return tw.Flush()
 		},

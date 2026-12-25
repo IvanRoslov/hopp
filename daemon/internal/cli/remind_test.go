@@ -141,9 +141,12 @@ func TestRemindSaysWhatTheDaemonRefused(t *testing.T) {
 
 func TestRemindersList(t *testing.T) {
 	f := newFakeAPI(t)
+	fromHead := reminderBody(3, "me", "", "reminder", "pending", "retry", reminderDue)
+	fromHead["from"], fromHead["attempts"] = "head", 2
 	f.on("GET /v1/reminders", 200, map[string]any{"reminders": []any{
 		reminderBody(1, "me", "", "reminder", "pending", "first line\nsecond line", reminderDue),
 		reminderBody(2, "other", "mon 10:00", "watch", "sent", "look", reminderDue),
+		fromHead,
 	}})
 
 	for _, tc := range []struct {
@@ -168,9 +171,10 @@ func TestRemindersList(t *testing.T) {
 			rows = append(rows, strings.Join(strings.Fields(line), " "))
 		}
 		want := []string{
-			"ID DUE REPEAT TO STATUS SOURCE TEXT",
-			"#1 2030-01-07 10:00 - me pending reminder first line",
-			"#2 2030-01-07 10:00 mon 10:00 other sent watch look",
+			"ID DUE REPEAT FROM TO STATUS SOURCE TEXT",
+			"#1 2030-01-07 10:00 - (terminal) me pending reminder first line",
+			"#2 2030-01-07 10:00 mon 10:00 (daemon) other sent watch look",
+			"#3 2030-01-07 10:00 - head me pending, 2 failed reminder retry",
 		}
 		if strings.Join(rows, "\n") != strings.Join(want, "\n") {
 			t.Errorf("table =\n%s", out)

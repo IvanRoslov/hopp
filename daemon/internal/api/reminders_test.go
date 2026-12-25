@@ -19,6 +19,7 @@ type reminderOut struct {
 	Source    string `json:"source"`
 	Status    string `json:"status"`
 	DueAt     int64  `json:"due_at"`
+	Attempts  int    `json:"attempts"`
 	CreatedAt int64  `json:"created_at"`
 }
 
@@ -156,10 +157,16 @@ func TestReminderListAndCancel(t *testing.T) {
 			t.Errorf("%q -> %v, want %v", q, got, want)
 		}
 	}
+	if _, ok, err := e.st.SendReminder(a.ID, "s1"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if err := e.st.RetryReminder(a.ID, a.DueAt, false); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 2; i++ { // cancelling twice changes nothing
 		var got reminderOut
 		if code := e.call(t, "POST", fmt.Sprintf("/v1/reminders/%d/cancel", a.ID), nil, &got); code != http.StatusOK ||
-			got.ID != a.ID || got.Status != "cancelled" {
+			got.ID != a.ID || got.Status != "cancelled" || got.Attempts != 1 {
 			t.Fatalf("cancel: %d %+v", code, got)
 		}
 	}
