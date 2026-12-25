@@ -1,8 +1,8 @@
-// Package heartbeat implements hopp's stuck-children summary: a periodic
-// sweep that detects stalled children of each live session and — if the
-// parent itself isn't currently active — sends it a summary message so it
-// can act (unblock, restart or replace them) without waiting for a human to
-// notice.
+// Package heartbeat implements hopp's periodic sweeps. The stuck-children
+// summary detects stalled children of each live session and — if the parent
+// itself isn't currently active — sends it a summary message so it can act
+// (unblock, restart or replace them) without waiting for a human to notice.
+// The reminder check delivers reminders that have fallen due.
 package heartbeat
 
 import (
@@ -19,7 +19,7 @@ import (
 	"github.com/IvanRoslov/hopp/internal/store"
 )
 
-// Heartbeat runs the periodic stall-detection sweep.
+// Heartbeat runs the periodic sweeps.
 type Heartbeat struct {
 	st          *store.Store
 	bus         *bus.Bus
@@ -50,14 +50,30 @@ func New(st *store.Store, b *bus.Bus, cfg *config.Config, getActivity func(sessi
 	}
 }
 
-// Run runs Tick at cfg.HeartbeatInterval, blocking until ctx is cancelled.
-// It performs one immediate Tick before the first tick.
+// Run runs Tick at cfg.HeartbeatInterval and TickReminders at
+// reminderInterval, blocking until ctx is cancelled. Each sweeps once at once,
+// and has its own goroutine so that a slow one does not hold up the other.
 func (h *Heartbeat) Run(ctx context.Context) {
-	if err := h.Tick(ctx); err != nil {
-		slog.Error("heartbeat: tick", "error", err)
-	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		sweep(ctx, "reminders", reminderInterval, h.TickReminders)
+	}()
+	sweep(ctx, "tick", h.cfg.HeartbeatInterval, h.Tick)
+	wg.Wait()
+}
 
-	ticker := time.NewTicker(h.cfg.HeartbeatInterval)
+// sweep runs tick now and then every interval until ctx is cancelled.
+func sweep(ctx context.Context, name string, interval time.Duration, tick func(context.Context) error) {
+	run := func() {
+		if err := tick(ctx); err != nil {
+			slog.Error("heartbeat: "+name, "error", err)
+		}
+	}
+	run()
+
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	for {
@@ -65,9 +81,7 @@ func (h *Heartbeat) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := h.Tick(ctx); err != nil {
-				slog.Error("heartbeat: tick", "error", err)
-			}
+			run()
 		}
 	}
 }
@@ -132,12 +146,7 @@ func (h *Heartbeat) tickOne(parent store.Session) error {
 	if _, err := h.st.AddMessage(store.Message{ToSession: parent.ID, Body: body}); err != nil {
 		return fmt.Errorf("enqueue summary message: %w", err)
 	}
-	if h.bus != nil {
-		h.bus.Publish("message.queued", parent.ID, map[string]any{"from": "", "to": parent.ID})
-	}
-	if h.wake != nil {
-		h.wake(parent.ID)
-	}
+	h.announce(parent.ID)
 
 	h.mu.Lock()
 	h.lastSent[parent.ID] = now
@@ -150,6 +159,17 @@ func (h *Heartbeat) tickOne(parent store.Session) error {
 	}
 
 	return nil
+}
+
+// announce tells the bus and the queue about a message the daemon queued for
+// to.
+func (h *Heartbeat) announce(to string) {
+	if h.bus != nil {
+		h.bus.Publish("message.queued", to, map[string]any{"from": "", "to": to})
+	}
+	if h.wake != nil {
+		h.wake(to)
+	}
 }
 
 // waitsForHuman reports whether the parent or one of its children has an
