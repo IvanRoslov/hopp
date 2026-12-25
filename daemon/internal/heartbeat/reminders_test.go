@@ -127,7 +127,7 @@ func TestReminderReachesAnIdleRecipientOnce(t *testing.T) {
 }
 
 func TestReminderWaitsForARecipientThatCannotTakeIt(t *testing.T) {
-	for _, busy := range []activity.State{activity.Active, activity.Exited, activity.Blocked} {
+	for _, busy := range []activity.State{activity.Active, activity.Exited, activity.Blocked, activity.WaitingInput} {
 		t.Run(string(busy), func(t *testing.T) {
 			st := openTestStore(t)
 			c := newClock()
@@ -191,6 +191,246 @@ func TestReminderWithAFailedOrLostMessageIsSentAgain(t *testing.T) {
 			}
 		})
 	}
+}
+
+const maybeReceived = "[hopp] You may have received this already: check whether it is done before you act. "
+
+// failSentAs fails the message of a sent reminder the way the queue does.
+func failSentAs(t *testing.T, st *store.Store, id int64, attempts int, reason string) {
+	t.Helper()
+	if err := st.UpdateMessageStatus(getReminder(t, st, id).MessageID, "failed", attempts, 0, reason); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func lastMessage(t *testing.T, st *store.Store, id string) store.Message {
+	t.Helper()
+	msgs := messagesTo(t, st, id)
+	if len(msgs) == 0 {
+		t.Fatalf("no message to %s", id)
+	}
+	last := msgs[0]
+	for _, m := range msgs {
+		if m.ID > last.ID {
+			last = m
+		}
+	}
+	return last
+}
+
+// INV-012's exception: a copy sent after a failure that does not prove the
+// text stayed here says that it may be the second one.
+func TestARepeatedReminderSaysItMayHaveArrivedAlready(t *testing.T) {
+	for _, source := range []string{store.ReminderSet, store.ReminderWatch} {
+		for name, tc := range map[string]struct {
+			attempts int
+			reason   string
+			gone     bool
+			marked   bool
+		}{
+			"timed out in the queue":       {0, "timeout", false, false},
+			"recipient gone":               {0, "recipient_gone", false, false},
+			"recipient unavailable":        {0, "recipient_unavailable", false, false},
+			"nothing written":              {1, "claude_not_sent", false, false},
+			"gone after a paste":           {1, "recipient_gone", false, true},
+			"unconfirmed":                  {1, "delivery_unconfirmed", false, true},
+			"a code nobody knows":          {0, "a_new_code", false, true},
+			"no reason":                    {0, "", false, true},
+			"the message row is no longer": {0, "", true, true},
+		} {
+			t.Run(source+" "+name, func(t *testing.T) {
+				st := openTestStore(t)
+				c := newClock()
+				addSession(t, st, "a", "", "running", "idle", 0)
+				id := addReminder(t, st, store.Reminder{To: "a", Body: "do it", Source: source, DueAt: c.t.Unix()})
+				hb := reminderBeat(st, c, unknownActivity, noWake)
+				tickReminders(t, hb)
+				first := onlyMessage(t, st, "a").Body
+				if strings.HasPrefix(first, maybeReceived) {
+					t.Fatalf("the first copy is marked: %q", first)
+				}
+				if tc.gone {
+					if err := st.PurgeOld(time.Now().Add(time.Hour).Unix()); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					failSentAs(t, st, id, tc.attempts, tc.reason)
+				}
+				tickReminders(t, hb)
+				c.advance(time.Minute)
+				tickReminders(t, hb)
+
+				want := first
+				if tc.marked {
+					want = maybeReceived + strings.TrimPrefix(first, "[hopp] ")
+				}
+				if got := lastMessage(t, st, "a"); got.Body != want || got.Status != "queued" {
+					t.Errorf("second copy = %+v, want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
+// The mark stays through failures that prove nothing was sent, a rename and
+// the mailbox, and goes with the occurrence.
+func TestTheMarkLastsForTheOccurrence(t *testing.T) {
+	st := openTestStore(t)
+	c := newClock()
+	addSession(t, st, "a", "", "running", "idle", 0)
+	if err := st.AddMailbox("b"); err != nil {
+		t.Fatal(err)
+	}
+	id := addReminder(t, st, store.Reminder{To: "a", Body: "x", Every: "day 09:00", DueAt: c.t.Unix()})
+	hb := reminderBeat(st, c, unknownActivity, noWake)
+	resend := func() {
+		t.Helper()
+		tickReminders(t, hb)
+		c.advance(time.Hour)
+		tickReminders(t, hb)
+	}
+	tickReminders(t, hb)
+	failSentAs(t, st, id, 1, "delivery_unconfirmed")
+	resend()
+	failSentAs(t, st, id, 0, "timeout")
+	resend()
+	if m := lastMessage(t, st, "a"); !strings.HasPrefix(m.Body, maybeReceived) {
+		t.Fatalf("after a sure failure = %q, want still marked", m.Body)
+	}
+	failSentAs(t, st, id, 0, "timeout")
+	tickReminders(t, hb)
+	if err := st.MoveReminders("a", "b"); err != nil {
+		t.Fatal(err)
+	}
+	c.advance(time.Hour)
+	tickReminders(t, hb)
+	mail := mailOf(t, st, "b")
+	if len(mail) != 1 || !strings.HasPrefix(mail[0].Body, maybeReceived) {
+		t.Fatalf("mail = %+v, want one marked letter", mail)
+	}
+
+	if _, ok, err := st.NextUnreadInboxMessage("b"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	c.advance(24 * time.Hour)
+	tickReminders(t, hb)
+	mail = mailOf(t, st, "b")
+	if len(mail) != 2 || strings.HasPrefix(mail[1].Body, maybeReceived) {
+		t.Fatalf("mail = %+v, want an unmarked second letter", mail)
+	}
+}
+
+func TestAReminderThatArrivedStartsUnmarked(t *testing.T) {
+	st := openTestStore(t)
+	c := newClock()
+	addSession(t, st, "a", "", "running", "idle", 0)
+	id := addReminder(t, st, store.Reminder{To: "a", Body: "x", Every: "day 09:00", DueAt: c.t.Unix()})
+	hb := reminderBeat(st, c, unknownActivity, noWake)
+	tickReminders(t, hb)
+	failSentAs(t, st, id, 1, "delivery_unconfirmed")
+	tickReminders(t, hb)
+	c.advance(time.Minute)
+	tickReminders(t, hb)
+	setStatus(t, st, getReminder(t, st, id).MessageID, "delivered")
+	tickReminders(t, hb)
+	c.advance(24 * time.Hour)
+	tickReminders(t, hb)
+	if m := lastMessage(t, st, "a"); strings.HasPrefix(m.Body, maybeReceived) || len(messagesTo(t, st, "a")) != 3 {
+		t.Errorf("next occurrence = %q, want it unmarked", m.Body)
+	}
+}
+
+// A message on its way when the session is renamed may still arrive.
+func TestASentReminderThatIsMovedIsMarked(t *testing.T) {
+	st := openTestStore(t)
+	c := newClock()
+	addSession(t, st, "a", "", "running", "idle", 0)
+	addSession(t, st, "b", "", "running", "idle", 0)
+	addReminder(t, st, store.Reminder{To: "a", Body: "sent", DueAt: c.t.Unix()})
+	addReminder(t, st, store.Reminder{To: "a", Body: "pending", DueAt: c.t.Add(time.Hour).Unix()})
+	hb := reminderBeat(st, c, unknownActivity, noWake)
+	tickReminders(t, hb)
+	if err := st.MoveReminders("a", "b"); err != nil {
+		t.Fatal(err)
+	}
+	c.advance(time.Hour)
+	tickReminders(t, hb)
+	msgs := messagesTo(t, st, "b")
+	if len(msgs) != 2 {
+		t.Fatalf("messages = %+v, want two", msgs)
+	}
+	for _, m := range msgs {
+		if marked := strings.HasPrefix(m.Body, maybeReceived); marked != strings.HasSuffix(m.Body, ": sent") {
+			t.Errorf("%q: marked = %v", m.Body, marked)
+		}
+	}
+}
+
+func TestARepeatAddsNoSecondLetterWhileTheLastIsUnread(t *testing.T) {
+	setup := func(t *testing.T) (*store.Store, *clock, *Heartbeat, int64) {
+		st := openTestStore(t)
+		c := newClock()
+		for _, box := range []string{"a", "b"} {
+			if err := st.AddMailbox(box); err != nil {
+				t.Fatal(err)
+			}
+		}
+		id := addReminder(t, st, store.Reminder{To: "a", Body: "x", Every: "day 09:00", DueAt: c.t.Unix()})
+		hb := reminderBeat(st, c, unknownActivity, noWake)
+		tickReminders(t, hb)
+		c.advance(24 * time.Hour)
+		return st, c, hb, id
+	}
+
+	t.Run("unread", func(t *testing.T) {
+		st, c, hb, id := setup(t)
+		for range 3 {
+			tickReminders(t, hb)
+			if r := getReminder(t, st, id); r.Status != store.ReminderPending || r.DueAt != nextOf(t, "day 09:00", c.t) {
+				t.Fatalf("reminder = %+v, want pending for the next day", r)
+			}
+			c.advance(24 * time.Hour)
+		}
+		if mail := mailOf(t, st, "a"); len(mail) != 1 {
+			t.Fatalf("mail = %+v, want the one unread letter", mail)
+		}
+		if _, ok, err := st.NextUnreadInboxMessage("a"); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+		tickReminders(t, hb)
+		if n, _ := st.CountUnreadInbox("a"); n != 1 {
+			t.Errorf("unread = %d, want a new letter once the last was read", n)
+		}
+	})
+	t.Run("the mailbox was made anew", func(t *testing.T) {
+		st, _, hb, _ := setup(t)
+		if err := st.RemoveMailbox("a"); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.AddMailbox("a"); err != nil {
+			t.Fatal(err)
+		}
+		tickReminders(t, hb)
+		if mail := mailOf(t, st, "a"); len(mail) != 1 {
+			t.Errorf("mail = %+v, want a new letter", mail)
+		}
+	})
+	t.Run("moved to another mailbox", func(t *testing.T) {
+		st, _, hb, _ := setup(t)
+		if err := st.MoveReminders("a", "b"); err != nil {
+			t.Fatal(err)
+		}
+		tickReminders(t, hb)
+		if a, b := mailOf(t, st, "a"), mailOf(t, st, "b"); len(a) != 1 || len(b) != 1 {
+			t.Errorf("mail = %+v and %+v, want one letter in each", a, b)
+		}
+	})
+	t.Run("live again", func(t *testing.T) {
+		st, _, hb, _ := setup(t)
+		addSession(t, st, "a", "", "running", "idle", 0)
+		tickReminders(t, hb)
+		onlyMessage(t, st, "a")
+	})
 }
 
 func TestReminderStaysSentWhileItsMessageIsOnTheWay(t *testing.T) {

@@ -45,7 +45,7 @@ var ErrTooManyReminders = errors.New("too many pending reminders")
 type Reminder struct {
 	ID        int64
 	To        string
-	From      string // empty = human
+	From      string // empty = a terminal, or the daemon for a watch notice
 	Body      string
 	Every     string // repeat schedule; empty = one-time
 	Source    string
@@ -53,19 +53,35 @@ type Reminder struct {
 	DueAt     int64
 	MessageID int64 // the queued message while Status is ReminderSent
 	Attempts  int   // failed sends of the current occurrence
-	CreatedAt int64
+	// MaybeReceived means an earlier message of the current occurrence may
+	// have reached the recipient, so the next one says so.
+	MaybeReceived bool
+	LetterID      int64 // the last mailbox letter made of this reminder
+	CreatedAt     int64
 }
 
-// Text is what the recipient reads. A reminder says when it was set, because
-// it may arrive long after the conversation that wrote it.
+// Text is what the recipient reads. A reminder says who set it and when,
+// because it may arrive long after the conversation that wrote it. All of that
+// stands before the body, so that a body cannot pass for it.
 func (r Reminder) Text() string {
-	if r.Source == ReminderWatch {
-		return "[hopp] " + r.Body
+	prefix := "[hopp] "
+	if r.MaybeReceived {
+		prefix += "You may have received this already: check whether it is done before you act. "
 	}
-	return fmt.Sprintf("[hopp] Reminder #%d (set %s): %s", r.ID, time.Unix(r.CreatedAt, 0).Format("2006-01-02 15:04"), r.Body)
+	if r.Source == ReminderWatch {
+		return prefix + r.Body
+	}
+	set := "set by " + r.From
+	switch r.From {
+	case "":
+		set = "set from a terminal"
+	case r.To:
+		set = "set by you"
+	}
+	return fmt.Sprintf("%sReminder #%d, %s on %s: %s", prefix, r.ID, set, time.Unix(r.CreatedAt, 0).Format("2006-01-02 15:04"), r.Body)
 }
 
-const reminderColumns = `id, to_session, from_session, body, every, source, status, due_at, message_id, attempts, created_at`
+const reminderColumns = `id, to_session, from_session, body, every, source, status, due_at, message_id, attempts, maybe_received, letter_id, created_at`
 
 // AddReminder stores a new pending reminder and returns its id. Source
 // defaults to ReminderSet. ErrTooManyReminders when the recipient is at
@@ -189,8 +205,9 @@ func (s *Store) SendReminder(id int64, to string) (msgID int64, ok bool, err err
 
 // MailReminder puts the reminder into its recipient's mailbox and finishes it
 // as FinishReminder does, in one transaction. Mail waits until it is read, so
-// there is no delivery to confirm. ok is false when the reminder is no longer
-// pending for to.
+// there is no delivery to confirm. While the last letter of the reminder is
+// still unread there, it adds no second one. ok is false when the reminder is no
+// longer pending for to.
 func (s *Store) MailReminder(id int64, to string, nextDue int64) (ok bool, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -201,9 +218,19 @@ func (s *Store) MailReminder(id int64, to string, nextDue int64) (ok bool, err e
 	if !ok {
 		return false, err
 	}
-	if _, err := tx.Exec(`INSERT INTO mailbox_messages (mailbox, body, status, created_at) VALUES (?, ?, ?, ?)`,
-		r.To, r.Text(), InboxUnread, time.Now().Unix()); err != nil {
-		return false, fmt.Errorf("mail reminder: %w", err)
+	var unread bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM mailbox_messages WHERE id = ? AND mailbox = ? AND status = ?)`,
+		r.LetterID, r.To, InboxUnread).Scan(&unread); err != nil {
+		return false, fmt.Errorf("look for the last letter: %w", err)
+	}
+	if !unread {
+		if _, err := tx.Exec(`INSERT INTO mailbox_messages (mailbox, body, status, created_at) VALUES (?, ?, ?, ?)`,
+			r.To, r.Text(), InboxUnread, time.Now().Unix()); err != nil {
+			return false, fmt.Errorf("mail reminder: %w", err)
+		}
+		if _, err := tx.Exec(`UPDATE reminders SET letter_id = last_insert_rowid() WHERE id = ?`, id); err != nil {
+			return false, fmt.Errorf("record reminder letter: %w", err)
+		}
 	}
 	if err := finishReminder(tx, id, nextDue); err != nil {
 		return false, err
@@ -215,7 +242,7 @@ func (s *Store) MailReminder(id int64, to string, nextDue int64) (ok bool, err e
 }
 
 // FinishReminder closes a sent reminder, or with a nextDue puts a repeating
-// one back to wait for it with no attempts counted. It changes nothing when the
+// one back to wait for it with no attempts counted and no mark. It changes nothing when the
 // reminder is no longer sent, so one cancelled or moved in the meantime stays as
 // it is.
 func (s *Store) FinishReminder(id, nextDue int64) error {
@@ -229,14 +256,15 @@ func finishReminder(db interface {
 	if nextDue != 0 {
 		status = ReminderPending
 	}
-	// A done reminder keeps its due time, message id and attempts as its record.
+	// A done reminder keeps the state of its last occurrence as its record.
 	_, err := db.Exec(
 		`UPDATE reminders SET status = ?,
 		   due_at = CASE WHEN ? = 0 THEN due_at ELSE ? END,
 		   message_id = CASE WHEN ? = 0 THEN message_id ELSE 0 END,
-		   attempts = CASE WHEN ? = 0 THEN attempts ELSE 0 END
+		   attempts = CASE WHEN ? = 0 THEN attempts ELSE 0 END,
+		   maybe_received = CASE WHEN ? = 0 THEN maybe_received ELSE 0 END
 		 WHERE id = ? AND status = ?`,
-		status, nextDue, nextDue, nextDue, nextDue, id, ReminderSent)
+		status, nextDue, nextDue, nextDue, nextDue, nextDue, id, ReminderSent)
 	if err != nil {
 		return fmt.Errorf("finish reminder: %w", err)
 	}
@@ -244,11 +272,13 @@ func finishReminder(db interface {
 }
 
 // RetryReminder makes a sent reminder due again at dueAt, after its message
-// failed, and counts the attempt. It changes nothing when the reminder is no
+// failed, and counts the attempt. With maybeReceived the occurrence is marked;
+// without it an earlier mark stays. It changes nothing when the reminder is no
 // longer sent.
-func (s *Store) RetryReminder(id, dueAt int64) error {
-	if _, err := s.db.Exec(`UPDATE reminders SET status = ?, due_at = ?, message_id = 0, attempts = attempts + 1 WHERE id = ? AND status = ?`,
-		ReminderPending, dueAt, id, ReminderSent); err != nil {
+func (s *Store) RetryReminder(id, dueAt int64, maybeReceived bool) error {
+	if _, err := s.db.Exec(`UPDATE reminders SET status = ?, due_at = ?, message_id = 0, attempts = attempts + 1,
+		   maybe_received = maybe_received OR ? WHERE id = ? AND status = ?`,
+		ReminderPending, dueAt, maybeReceived, id, ReminderSent); err != nil {
 		return fmt.Errorf("retry reminder: %w", err)
 	}
 	return nil
@@ -271,16 +301,23 @@ func (s *Store) CancelReminder(id int64) error {
 
 // MoveReminders hands over to to what from, renamed to it, still waits for: its
 // open reminders, and the sessions it watches, in one transaction. A sent
-// reminder goes back to pending: its message is addressed to the old name.
+// reminder goes back to pending, marked: its message is addressed to the old
+// name and may still arrive. The open reminders it set, for itself or for
+// others, name it by its new name.
 func (s *Store) MoveReminders(from, to string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op if committed
-	if _, err := tx.Exec(`UPDATE reminders SET to_session = ?, status = ?, message_id = 0 WHERE to_session = ? AND status IN (?, ?)`,
-		to, ReminderPending, from, ReminderPending, ReminderSent); err != nil {
+	if _, err := tx.Exec(`UPDATE reminders SET to_session = ?, maybe_received = maybe_received OR status = ?, status = ?, message_id = 0
+		 WHERE to_session = ? AND status IN (?, ?)`,
+		to, ReminderSent, ReminderPending, from, ReminderPending, ReminderSent); err != nil {
 		return fmt.Errorf("move reminders: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE reminders SET from_session = ? WHERE from_session = ? AND status IN (?, ?)`,
+		to, from, ReminderPending, ReminderSent); err != nil {
+		return fmt.Errorf("rename the setter: %w", err)
 	}
 	if _, err := tx.Exec(`UPDATE sessions SET watcher = ? WHERE watcher = ?`, to, from); err != nil {
 		return fmt.Errorf("move watched sessions: %w", err)
@@ -335,7 +372,7 @@ func (s *Store) ClearWatchReport(sessionID string) error {
 
 func scanReminder(row interface{ Scan(...any) error }) (Reminder, error) {
 	var r Reminder
-	err := row.Scan(&r.ID, &r.To, &r.From, &r.Body, &r.Every, &r.Source, &r.Status, &r.DueAt, &r.MessageID, &r.Attempts, &r.CreatedAt)
+	err := row.Scan(&r.ID, &r.To, &r.From, &r.Body, &r.Every, &r.Source, &r.Status, &r.DueAt, &r.MessageID, &r.Attempts, &r.MaybeReceived, &r.LetterID, &r.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Reminder{}, ErrNotFound
 	}

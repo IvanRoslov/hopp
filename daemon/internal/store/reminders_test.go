@@ -61,13 +61,21 @@ func TestReminderRoundTrip(t *testing.T) {
 
 func TestReminderText(t *testing.T) {
 	at := time.Date(2026, 12, 25, 9, 5, 0, 0, time.Local).Unix()
-	r := Reminder{ID: 7, Source: ReminderSet, Body: "ship it", CreatedAt: at}
-	if got, want := r.Text(), "[hopp] Reminder #7 (set 2026-12-25 09:05): ship it"; got != want {
-		t.Errorf("Text = %q, want %q", got, want)
-	}
-	r.Source = ReminderWatch
-	if got, want := r.Text(), "[hopp] ship it"; got != want {
-		t.Errorf("Text = %q, want %q", got, want)
+	const mark = "You may have received this already: check whether it is done before you act. "
+	for _, tc := range []struct{ from, source, want string }{
+		{"head", ReminderSet, "Reminder #7, set by you on 2026-12-25 09:05: ship it"},
+		{"w1", ReminderSet, "Reminder #7, set by w1 on 2026-12-25 09:05: ship it"},
+		{"", ReminderSet, "Reminder #7, set from a terminal on 2026-12-25 09:05: ship it"},
+		{"", ReminderWatch, "ship it"},
+	} {
+		r := Reminder{ID: 7, To: "head", From: tc.from, Source: tc.source, Body: "ship it", CreatedAt: at}
+		if got, want := r.Text(), "[hopp] "+tc.want; got != want {
+			t.Errorf("Text = %q, want %q", got, want)
+		}
+		r.MaybeReceived = true
+		if got, want := r.Text(), "[hopp] "+mark+tc.want; got != want {
+			t.Errorf("marked Text = %q, want %q", got, want)
+		}
 	}
 }
 
@@ -162,7 +170,7 @@ func TestMailReminder(t *testing.T) {
 	if _, _, err := s.SendReminder(repeat, "sre"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RetryReminder(repeat, 1); err != nil {
+	if err := s.RetryReminder(repeat, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	for id, next := range map[int64]int64{once: 0, repeat: 500} {
@@ -216,14 +224,14 @@ func TestFinishAndRetryReminder(t *testing.T) {
 	id := mustAddReminder(t, s, Reminder{To: "head", Body: "x", Every: "day 09:00", DueAt: 7})
 
 	send(id)
-	if err := s.RetryReminder(id, 70); err != nil {
+	if err := s.RetryReminder(id, 70, false); err != nil {
 		t.Fatal(err)
 	}
 	if r := mustReminder(t, s, id); r.Status != ReminderPending || r.DueAt != 70 || r.MessageID != 0 || r.Attempts != 1 {
 		t.Errorf("after retry: %+v", r)
 	}
 	// Not sent any more: a second retry changes nothing.
-	if err := s.RetryReminder(id, 80); err != nil {
+	if err := s.RetryReminder(id, 80, false); err != nil {
 		t.Fatal(err)
 	}
 	if r := mustReminder(t, s, id); r.DueAt != 70 || r.Attempts != 1 {
@@ -262,7 +270,7 @@ func TestCancelReminder(t *testing.T) {
 	if err := s.FinishReminder(id, 900); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RetryReminder(id, 1); err != nil {
+	if err := s.RetryReminder(id, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	if r := mustReminder(t, s, id); r.Status != ReminderCancelled {
@@ -293,7 +301,7 @@ func TestMoveReminders(t *testing.T) {
 	if _, _, err := s.SendReminder(sent, "old"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RetryReminder(sent, 1); err != nil {
+	if err := s.RetryReminder(sent, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.SendReminder(sent, "old"); err != nil {
@@ -319,6 +327,40 @@ func TestMoveReminders(t *testing.T) {
 	}
 	if r := mustReminder(t, s, other); r.To != "other" {
 		t.Errorf("other: %+v", r)
+	}
+}
+
+// A rename keeps "set by you" true, and names the setter by its new name in
+// the open reminders it left for others.
+func TestMoveRemindersRenamesTheSetter(t *testing.T) {
+	s := openTestStore(t)
+	own := mustAddReminder(t, s, Reminder{To: "old", From: "old", Body: "x", DueAt: 1})
+	forOther := mustAddReminder(t, s, Reminder{To: "w", From: "old", Body: "x", DueAt: 1})
+	sentToOther := mustAddReminder(t, s, Reminder{To: "w", From: "old", Body: "x", DueAt: 1})
+	done := mustAddReminder(t, s, Reminder{To: "w", From: "old", Body: "x", DueAt: 1})
+	byOther := mustAddReminder(t, s, Reminder{To: "old", From: "w", Body: "x", DueAt: 1})
+	for _, id := range []int64{sentToOther, done} {
+		if _, ok, err := s.SendReminder(id, "w"); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+	}
+	if err := s.FinishReminder(done, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.MoveReminders("old", "new"); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[int64][3]string{
+		own:         {"new", "new", ReminderPending},
+		forOther:    {"w", "new", ReminderPending},
+		sentToOther: {"w", "new", ReminderSent},
+		done:        {"w", "old", ReminderDone},
+		byOther:     {"new", "w", ReminderPending},
+	} {
+		if r := mustReminder(t, s, id); [3]string{r.To, r.From, r.Status} != want {
+			t.Errorf("reminder %d = %+v, want to, from, status %v", id, r, want)
+		}
 	}
 }
 

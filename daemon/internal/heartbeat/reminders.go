@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/IvanRoslov/hopp/internal/activity"
+	"github.com/IvanRoslov/hopp/internal/queue"
 	"github.com/IvanRoslov/hopp/internal/remind"
 	"github.com/IvanRoslov/hopp/internal/store"
 )
@@ -48,12 +49,13 @@ func (h *Heartbeat) TickReminders(ctx context.Context) error {
 
 // settleReminder finishes a sent reminder whose message was delivered, and makes
 // one whose message failed or no longer exists due again after a pause: a second
-// copy is better than none. Any other status is still on its way, accepted
-// included: the queue can yet requeue or fail such a message.
+// copy is better than none, and says that it may be one unless the first surely
+// did not arrive. Any other status is still on its way, accepted included: the
+// queue can yet requeue or fail such a message.
 func (h *Heartbeat) settleReminder(r store.Reminder) error {
 	m, err := h.st.GetMessage(r.MessageID)
 	if errors.Is(err, store.ErrNotFound) {
-		return h.retryReminder(r)
+		return h.retryReminder(r, true)
 	}
 	if err != nil {
 		return fmt.Errorf("get message: %w", err)
@@ -62,15 +64,15 @@ func (h *Heartbeat) settleReminder(r store.Reminder) error {
 	case "delivered":
 		return h.st.FinishReminder(r.ID, h.nextDue(r))
 	case "failed":
-		return h.retryReminder(r)
+		return h.retryReminder(r, !queue.NeverHandedOver(m))
 	}
 	return nil
 }
 
 // retryReminder puts a reminder whose message was lost back to wait out its
 // pause.
-func (h *Heartbeat) retryReminder(r store.Reminder) error {
-	return h.st.RetryReminder(r.ID, h.nowFunc().Add(retryPause(r.Attempts)).Unix())
+func (h *Heartbeat) retryReminder(r store.Reminder, maybeReceived bool) error {
+	return h.st.RetryReminder(r.ID, h.nowFunc().Add(retryPause(r.Attempts)).Unix(), maybeReceived)
 }
 
 // retryPause is how long to wait after a failure that follows attempts earlier
@@ -103,10 +105,11 @@ func (h *Heartbeat) sendReminder(r store.Reminder) error {
 	}
 
 	// A working session is not interrupted. A blocked one or a dead pane takes
-	// no text: the queue would fail the message and lengthen the pause.
+	// no text: the queue would fail the message and lengthen the pause. Behind
+	// an open dialog the text could not be confirmed, and would be sent twice.
 	if state, known := h.getActivity(r.To); known {
 		switch state {
-		case activity.Active, activity.Blocked, activity.Exited:
+		case activity.Active, activity.Blocked, activity.WaitingInput, activity.Exited:
 			return nil
 		}
 	}
