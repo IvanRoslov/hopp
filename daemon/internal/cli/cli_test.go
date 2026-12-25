@@ -274,6 +274,27 @@ func TestRunSendsCallerAndSpawnDirs(t *testing.T) {
 	}
 }
 
+// TestRunSendsWatcher: the watcher is only what --watcher names, never the
+// calling session.
+func TestRunSendsWatcher(t *testing.T) {
+	f := newFakeAPI(t)
+	f.on("POST /v1/sessions", 201, created)
+	t.Setenv("HOPP_SESSION_ID", "me")
+	dir := t.TempDir()
+	if _, errOut, code := runCLI(t, f, "run", dir, "--watcher", "head"); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if got := f.last(t).Body["watcher"]; got != "head" {
+		t.Errorf("watcher = %v, want head", got)
+	}
+	if _, errOut, code := runCLI(t, f, "run", dir); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if got, ok := f.last(t).Body["watcher"]; ok {
+		t.Errorf("watcher = %v without the flag, want none", got)
+	}
+}
+
 func TestLsTable(t *testing.T) {
 	f := newFakeAPI(t)
 	row := map[string]any{"id": "s1", "parent": "p", "dir": "/work", "agent": "codex", "model": "", "state": "running", "activity": "idle"}

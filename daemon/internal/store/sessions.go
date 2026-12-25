@@ -35,8 +35,15 @@ type Session struct {
 	// SpawnDirs are the folders this session may launch sessions in; empty
 	// means no limit.
 	SpawnDirs []string
-	CreatedAt int64
-	UpdatedAt int64
+	// Watcher is the session or mailbox told when this session stalls or dies;
+	// empty means nobody.
+	Watcher string
+	// WatchReported is the kind of trouble the watcher was last told of; empty
+	// means none since the session last worked. Once the session is stored,
+	// only ReportToWatcher and ClearWatchReport write it.
+	WatchReported string
+	CreatedAt     int64
+	UpdatedAt     int64
 }
 
 // SessionFilter narrows ListSessions. All == false returns only spawning and
@@ -51,7 +58,8 @@ type SessionFilter struct {
 
 const sessionColumns = `id, parent_id, dir, tmux_name, labels, agent, profile, model, effort,
 	state, activity, activity_ts, prompt, system_prompt, permission_mode, env, pending_quiz,
-	delivery_transport, delivery_instance, delivery_endpoint, spawn_dirs, created_at, updated_at`
+	delivery_transport, delivery_instance, delivery_endpoint, spawn_dirs,
+	watcher, watch_reported, created_at, updated_at`
 
 // AddSession inserts a new session. Returns ErrExists if the id is already taken.
 func (s *Store) AddSession(sess Session) error {
@@ -73,13 +81,13 @@ func (s *Store) AddSession(sess Session) error {
 
 	_, err = s.db.Exec(
 		`INSERT INTO sessions (`+sessionColumns+`)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sess.ID, nullIfEmpty(sess.ParentID), sess.WorktreePath, sess.TmuxName, labels,
 		sess.Agent, sess.Profile, sess.Model, sess.Effort,
 		sess.State, sess.Activity, sess.ActivityTS, sess.Prompt, sess.SystemPrompt,
 		sess.PermissionMode, env, nullIfEmpty(sess.PendingQuiz),
 		sess.DeliveryTransport, sess.DeliveryInstance, sess.DeliveryEndpoint, dirs,
-		sess.CreatedAt, sess.UpdatedAt,
+		sess.Watcher, sess.WatchReported, sess.CreatedAt, sess.UpdatedAt,
 	)
 	if isUniqueViolation(err) {
 		return ErrExists
@@ -167,6 +175,8 @@ func (s *Store) UpdateSessionState(id, state string) error {
 }
 
 // UpdateSession updates the full mutable session row and refreshes updated_at.
+// It leaves watch_reported alone: sess may have been read before a report, and
+// writing it back would send the report again.
 // Returns ErrNotFound if the session doesn't exist.
 func (s *Store) UpdateSession(sess Session) error {
 	labels, env, err := marshalSessionMaps(sess)
@@ -183,13 +193,13 @@ func (s *Store) UpdateSession(sess Session) error {
 			profile = ?, model = ?, effort = ?, state = ?, activity = ?, activity_ts = ?,
 			prompt = ?, system_prompt = ?, permission_mode = ?, env = ?, pending_quiz = ?,
 			delivery_transport = ?, delivery_instance = ?, delivery_endpoint = ?, spawn_dirs = ?,
-			updated_at = ?
+			watcher = ?, updated_at = ?
 		 WHERE id = ?`,
 		nullIfEmpty(sess.ParentID), sess.WorktreePath, sess.TmuxName, labels, sess.Agent,
 		sess.Profile, sess.Model, sess.Effort, sess.State, sess.Activity, sess.ActivityTS,
 		sess.Prompt, sess.SystemPrompt, sess.PermissionMode, env, nullIfEmpty(sess.PendingQuiz),
 		sess.DeliveryTransport, sess.DeliveryInstance, sess.DeliveryEndpoint, dirs,
-		time.Now().Unix(), sess.ID,
+		sess.Watcher, time.Now().Unix(), sess.ID,
 	)
 	if err != nil {
 		return fmt.Errorf("update session: %w", err)
@@ -315,7 +325,7 @@ func scanSession(row interface{ Scan(...any) error }) (Session, error) {
 		&sess.State, &sess.Activity, &sess.ActivityTS, &sess.Prompt, &sess.SystemPrompt,
 		&sess.PermissionMode, &env, &pendingQuiz,
 		&sess.DeliveryTransport, &sess.DeliveryInstance, &sess.DeliveryEndpoint, &dirs,
-		&sess.CreatedAt, &sess.UpdatedAt,
+		&sess.Watcher, &sess.WatchReported, &sess.CreatedAt, &sess.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrNotFound

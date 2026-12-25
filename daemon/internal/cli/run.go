@@ -13,7 +13,7 @@ func newRunCmd() *cobra.Command {
 		name, profile, agent, model, effort    string
 		labels, env, spawnDirs                 []string
 		systemPromptFile, message, messageFile string
-		permissionMode, parent                 string
+		permissionMode, parent, watcher        string
 		noParent, attach                       bool
 	)
 	cmd := &cobra.Command{
@@ -71,7 +71,7 @@ func newRunCmd() *cobra.Command {
 			body := map[string]any{"dir": abs}
 			for k, v := range map[string]string{
 				"id": name, "parent": parent, "caller": caller, "profile": profile, "agent": agent, "model": model, "effort": effort,
-				"system_prompt": systemPrompt, "message": message, "permission_mode": permissionMode,
+				"system_prompt": systemPrompt, "message": message, "permission_mode": permissionMode, "watcher": watcher,
 			} {
 				if v != "" {
 					body[k] = v
@@ -134,6 +134,7 @@ func newRunCmd() *cobra.Command {
 	f.StringArrayVar(&env, "env", nil, "extra environment K=V (repeatable)")
 	f.StringArrayVar(&spawnDirs, "spawn-dir", nil, "folder the new session may launch sessions in (repeatable; default: the caller's limit)")
 	f.StringVar(&parent, "parent", "", "parent session (default: $HOPP_SESSION_ID)")
+	f.StringVar(&watcher, "watcher", "", "session or mailbox told when the new session stalls or dies (not passed on to its children)")
 	f.BoolVar(&noParent, "no-parent", false, "launch without a parent even inside a session")
 	f.BoolVar(&attach, "attach", false, "attach to the session after launch")
 	return cmd

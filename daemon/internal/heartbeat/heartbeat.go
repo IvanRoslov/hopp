@@ -2,6 +2,7 @@
 // summary detects stalled children of each live session and — if the parent
 // itself isn't currently active — sends it a summary message so it can act
 // (unblock, restart or replace them) without waiting for a human to notice.
+// The watcher sweep tells a session's watcher when the session dies or stalls.
 // The reminder check delivers reminders that have fallen due.
 package heartbeat
 
@@ -88,7 +89,7 @@ func sweep(ctx context.Context, name string, interval time.Duration, tick func(c
 
 // Tick runs a single pass of the heartbeat sweep over every live
 // (spawning|running) session. A session without children has nothing to
-// report.
+// report. Then it tells the watchers of sessions that died or stalled.
 func (h *Heartbeat) Tick(ctx context.Context) error {
 	parents, err := h.st.ListSessions(store.SessionFilter{})
 	if err != nil {
@@ -99,6 +100,9 @@ func (h *Heartbeat) Tick(ctx context.Context) error {
 		if err := h.tickOne(parent); err != nil {
 			slog.Error("heartbeat: tick parent", "parent", parent.ID, "error", err)
 		}
+	}
+	if err := h.tickWatchers(); err != nil {
+		return fmt.Errorf("watchers: %w", err)
 	}
 	return nil
 }

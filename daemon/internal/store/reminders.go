@@ -270,6 +270,45 @@ func (s *Store) MoveReminders(from, to string) error {
 	return nil
 }
 
+// ReportToWatcher leaves the session's watcher a notice due now and records
+// kind as reported, in one transaction, so a crash can neither repeat nor drop
+// it. It does nothing when something is already reported, or when the session
+// is gone or has no watcher.
+func (s *Store) ReportToWatcher(sessionID, kind, body string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op if committed
+	var watcher string
+	err = tx.QueryRow(`UPDATE sessions SET watch_reported = ? WHERE id = ? AND watch_reported = '' AND watcher <> '' RETURNING watcher`,
+		kind, sessionID).Scan(&watcher)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("record watch report: %w", err)
+	}
+	now := time.Now().Unix()
+	if _, err := tx.Exec(`INSERT INTO reminders (to_session, body, source, status, due_at, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		watcher, body, ReminderWatch, ReminderPending, now, now); err != nil {
+		return fmt.Errorf("insert watch notice: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit: %w", err)
+	}
+	return nil
+}
+
+// ClearWatchReport ends the reported episode, so the watcher hears of the next
+// one.
+func (s *Store) ClearWatchReport(sessionID string) error {
+	if _, err := s.db.Exec(`UPDATE sessions SET watch_reported = '' WHERE id = ?`, sessionID); err != nil {
+		return fmt.Errorf("clear watch report: %w", err)
+	}
+	return nil
+}
+
 func scanReminder(row interface{ Scan(...any) error }) (Reminder, error) {
 	var r Reminder
 	err := row.Scan(&r.ID, &r.To, &r.From, &r.Body, &r.Every, &r.Source, &r.Status, &r.DueAt, &r.MessageID, &r.Attempts, &r.CreatedAt)
