@@ -1,5 +1,5 @@
 ---
-last-verified: 2026-11-17
+last-verified: 2026-12-25
 ---
 
 # Verify a change
@@ -72,6 +72,9 @@ Why: [[docs/lessons/check-the-desktop-app-as-the-human-starts-it]]
 
 **Prove a start text on live agents of every harness.** Text written for a model is tested by what models do with it: run one small task with an agent of each harness that will read the text, and read each agent's own transcript for what it did and did not do. Tests of the wording prove only the wording.
 Why: [[docs/lessons/a-start-text-is-proven-on-live-agents-of-every-harness]]
+
+**An agent under test must run the build under test.** An agent's shell may read the user's profile and find the installed `hopp` first, whatever `PATH` the session was launched with. Put the build under test first in that shell, and prove the result by the daemon's record and the agent's journal: an agent whose command failed may reach the same end another way.
+Why: [[docs/lessons/an-agent-under-test-runs-the-installed-hopp]]
 
 **Every check needs a case on which it must go red.** A check that only ever reports "clean" cannot be told apart from one that measures nothing. Keep the red case next to the check as a test. Never accept a proxy as evidence.
 Why: [checks that are empty by construction](https://github.com/lepsto/lepsto-mail-docs/blob/main/docs/lessons/checks-that-are-empty-by-construction.md)
