@@ -16,11 +16,13 @@ import (
 // ticker because the summary interval is too coarse for a set time.
 const reminderInterval = 30 * time.Second
 
+// maxRetryPause bounds the pause before a failed reminder is sent again.
+const maxRetryPause = 24 * time.Hour
+
 // TickReminders runs a single pass over the reminders: first it settles the
-// ones whose message is on its way, then it hands out the due ones. That order
-// sends a failed one again in the same pass. A reminder stays in the store
-// until it is known to have arrived, so nothing here needs to survive a
-// restart.
+// ones whose message is on its way, then it hands out the due ones. A reminder
+// stays in the store until it is known to have arrived, so nothing here needs
+// to survive a restart.
 func (h *Heartbeat) TickReminders(ctx context.Context) error {
 	sent, err := h.st.SentReminders()
 	if err != nil {
@@ -45,12 +47,12 @@ func (h *Heartbeat) TickReminders(ctx context.Context) error {
 }
 
 // settleReminder finishes a sent reminder whose message arrived, and makes one
-// whose message failed or no longer exists due again: a second copy is better
-// than none.
+// whose message failed or no longer exists due again after a pause: a second
+// copy is better than none.
 func (h *Heartbeat) settleReminder(r store.Reminder) error {
 	m, err := h.st.GetMessage(r.MessageID)
 	if errors.Is(err, store.ErrNotFound) {
-		return h.st.RetryReminder(r.ID)
+		return h.retryReminder(r)
 	}
 	if err != nil {
 		return fmt.Errorf("get message: %w", err)
@@ -59,9 +61,27 @@ func (h *Heartbeat) settleReminder(r store.Reminder) error {
 	case "accepted", "delivered":
 		return h.st.FinishReminder(r.ID, h.nextDue(r))
 	case "failed":
-		return h.st.RetryReminder(r.ID)
+		return h.retryReminder(r)
 	}
 	return nil
+}
+
+// retryReminder puts a reminder whose message was lost back to wait out its
+// pause.
+func (h *Heartbeat) retryReminder(r store.Reminder) error {
+	return h.st.RetryReminder(r.ID, h.nowFunc().Add(retryPause(r.Attempts)).Unix())
+}
+
+// retryPause is how long to wait after a failure that follows attempts earlier
+// ones: a minute, doubling, so that a recipient that cannot take the message is
+// not sent one on every pass.
+func retryPause(attempts int) time.Duration {
+	pause := time.Minute
+	// Stopping at the bound keeps any count from overflowing.
+	for i := 0; i < attempts && pause < maxRetryPause; i++ {
+		pause *= 2
+	}
+	return min(pause, maxRetryPause)
 }
 
 // sendReminder hands a due reminder to its recipient if there is a way to do

@@ -44,6 +44,7 @@ type Reminder struct {
 	Status    string
 	DueAt     int64
 	MessageID int64 // the queued message while Status is ReminderSent
+	Attempts  int   // failed sends of the current occurrence
 	CreatedAt int64
 }
 
@@ -56,7 +57,7 @@ func (r Reminder) Text() string {
 	return fmt.Sprintf("[hopp] Reminder #%d (set %s): %s", r.ID, time.Unix(r.CreatedAt, 0).Format("2006-01-02 15:04"), r.Body)
 }
 
-const reminderColumns = `id, to_session, from_session, body, every, source, status, due_at, message_id, created_at`
+const reminderColumns = `id, to_session, from_session, body, every, source, status, due_at, message_id, attempts, created_at`
 
 // AddReminder stores a new pending reminder and returns its id. Source
 // defaults to ReminderSet. ErrTooManyReminders when the recipient is at
@@ -204,7 +205,7 @@ func (s *Store) MailReminder(id, nextDue int64) (ok bool, err error) {
 }
 
 // FinishReminder closes a sent reminder, or with a nextDue puts a repeating
-// one back to wait for it. It changes nothing when the reminder is no longer
+// one back to wait for it with no attempts counted. It changes nothing when the reminder is no longer
 // sent, so one cancelled or moved in the meantime stays as it is.
 func (s *Store) FinishReminder(id, nextDue int64) error {
 	return finishReminder(s.db, id, nextDue)
@@ -217,24 +218,26 @@ func finishReminder(db interface {
 	if nextDue != 0 {
 		status = ReminderPending
 	}
-	// A done reminder keeps its due time and message id as its record.
+	// A done reminder keeps its due time, message id and attempts as its record.
 	_, err := db.Exec(
 		`UPDATE reminders SET status = ?,
 		   due_at = CASE WHEN ? = 0 THEN due_at ELSE ? END,
-		   message_id = CASE WHEN ? = 0 THEN message_id ELSE 0 END
+		   message_id = CASE WHEN ? = 0 THEN message_id ELSE 0 END,
+		   attempts = CASE WHEN ? = 0 THEN attempts ELSE 0 END
 		 WHERE id = ? AND status = ?`,
-		status, nextDue, nextDue, nextDue, id, ReminderSent)
+		status, nextDue, nextDue, nextDue, nextDue, id, ReminderSent)
 	if err != nil {
 		return fmt.Errorf("finish reminder: %w", err)
 	}
 	return nil
 }
 
-// RetryReminder makes a sent reminder due again, after its message failed. It
-// changes nothing when the reminder is no longer sent.
-func (s *Store) RetryReminder(id int64) error {
-	if _, err := s.db.Exec(`UPDATE reminders SET status = ?, message_id = 0 WHERE id = ? AND status = ?`,
-		ReminderPending, id, ReminderSent); err != nil {
+// RetryReminder makes a sent reminder due again at dueAt, after its message
+// failed, and counts the attempt. It changes nothing when the reminder is no
+// longer sent.
+func (s *Store) RetryReminder(id, dueAt int64) error {
+	if _, err := s.db.Exec(`UPDATE reminders SET status = ?, due_at = ?, message_id = 0, attempts = attempts + 1 WHERE id = ? AND status = ?`,
+		ReminderPending, dueAt, id, ReminderSent); err != nil {
 		return fmt.Errorf("retry reminder: %w", err)
 	}
 	return nil
@@ -267,7 +270,7 @@ func (s *Store) MoveReminders(from, to string) error {
 
 func scanReminder(row interface{ Scan(...any) error }) (Reminder, error) {
 	var r Reminder
-	err := row.Scan(&r.ID, &r.To, &r.From, &r.Body, &r.Every, &r.Source, &r.Status, &r.DueAt, &r.MessageID, &r.CreatedAt)
+	err := row.Scan(&r.ID, &r.To, &r.From, &r.Body, &r.Every, &r.Source, &r.Status, &r.DueAt, &r.MessageID, &r.Attempts, &r.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Reminder{}, ErrNotFound
 	}

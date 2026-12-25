@@ -11,6 +11,7 @@ CREATE TABLE reminders (
   status       TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sent','done','cancelled')),
   due_at       INTEGER NOT NULL,
   message_id   INTEGER NOT NULL DEFAULT 0, -- the queued message while status is 'sent'
+  attempts     INTEGER NOT NULL DEFAULT 0, -- failed sends of the current occurrence
   created_at   INTEGER NOT NULL
 );
 CREATE INDEX idx_reminders_due ON reminders(status, due_at);

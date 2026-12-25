@@ -2,6 +2,7 @@ package heartbeat
 
 import (
 	"context"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -173,6 +174,11 @@ func TestReminderWithAFailedOrLostMessageIsSentAgain(t *testing.T) {
 
 			loseMessage(t, st, first)
 			tickReminders(t, hb)
+			if r := getReminder(t, st, id); r.Status != store.ReminderPending || r.DueAt != c.t.Add(time.Minute).Unix() {
+				t.Fatalf("reminder = %+v, want pending for a minute later", r)
+			}
+			c.advance(time.Minute)
+			tickReminders(t, hb)
 
 			r := getReminder(t, st, id)
 			if r.Status != store.ReminderSent || r.MessageID == first {
@@ -224,6 +230,94 @@ func TestDeliveredOneTimeReminderIsDone(t *testing.T) {
 			}
 			onlyMessage(t, st, "a")
 		})
+	}
+}
+
+// failSent marks the queued message of a sent reminder failed.
+func failSent(t *testing.T, st *store.Store, id int64) {
+	t.Helper()
+	r := getReminder(t, st, id)
+	if r.Status != store.ReminderSent {
+		t.Fatalf("reminder = %+v, want sent", r)
+	}
+	setStatus(t, st, r.MessageID, "failed")
+}
+
+func TestReminderThatKeepsFailingIsRetriedWithAGrowingPause(t *testing.T) {
+	st := openTestStore(t)
+	c := newClock()
+	addSession(t, st, "a", "", "running", "idle", 0)
+	id := addReminder(t, st, store.Reminder{To: "a", Body: "x", DueAt: c.t.Unix()})
+	hb := reminderBeat(st, c, unknownActivity, noWake)
+	tickReminders(t, hb)
+
+	// The first failure is seen now; each retry fails as soon as it is sent.
+	start := c.t
+	failSent(t, st, id)
+	tickReminders(t, hb)
+	for i, at := range []time.Duration{time.Minute, 3 * time.Minute, 7 * time.Minute} {
+		c.t = start.Add(at - time.Second)
+		tickReminders(t, hb)
+		if n := len(messagesTo(t, st, "a")); n != i+1 {
+			t.Fatalf("just before +%v: %d messages, want %d", at, n, i+1)
+		}
+		c.t = start.Add(at)
+		tickReminders(t, hb)
+		if n := len(messagesTo(t, st, "a")); n != i+2 {
+			t.Fatalf("at +%v: %d messages, want %d", at, n, i+2)
+		}
+		failSent(t, st, id)
+		tickReminders(t, hb)
+	}
+
+	for range 20 {
+		c.advance(maxRetryPause)
+		tickReminders(t, hb)
+		failSent(t, st, id)
+		tickReminders(t, hb)
+	}
+	if r := getReminder(t, st, id); r.DueAt != c.t.Add(24*time.Hour).Unix() {
+		t.Errorf("due in %v, want 24h", time.Unix(r.DueAt, 0).Sub(c.t))
+	}
+}
+
+func TestRepeatThatArrivedStartsAfresh(t *testing.T) {
+	st := openTestStore(t)
+	c := newClock()
+	addSession(t, st, "a", "", "running", "idle", 0)
+	id := addReminder(t, st, store.Reminder{To: "a", Body: "x", Every: "day 09:00", DueAt: c.t.Unix()})
+	hb := reminderBeat(st, c, unknownActivity, noWake)
+	tickReminders(t, hb)
+	for range 2 {
+		failSent(t, st, id)
+		tickReminders(t, hb)
+		c.advance(time.Hour)
+		tickReminders(t, hb)
+	}
+
+	setStatus(t, st, getReminder(t, st, id).MessageID, "delivered")
+	tickReminders(t, hb)
+
+	r := getReminder(t, st, id)
+	if r.Status != store.ReminderPending || r.Attempts != 0 || r.DueAt != nextOf(t, "day 09:00", c.t) {
+		t.Errorf("reminder = %+v, want the next occurrence with no attempts", r)
+	}
+}
+
+func TestRetryPause(t *testing.T) {
+	for attempts, want := range map[int]time.Duration{
+		0:           time.Minute,
+		1:           2 * time.Minute,
+		2:           4 * time.Minute,
+		10:          1024 * time.Minute,
+		11:          24 * time.Hour,
+		63:          24 * time.Hour,
+		64:          24 * time.Hour,
+		math.MaxInt: 24 * time.Hour,
+	} {
+		if got := retryPause(attempts); got != want {
+			t.Errorf("retryPause(%d) = %v, want %v", attempts, got, want)
+		}
 	}
 }
 

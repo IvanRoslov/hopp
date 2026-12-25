@@ -158,6 +158,13 @@ func TestMailReminder(t *testing.T) {
 	once := mustAddReminder(t, s, Reminder{To: "sre", From: "w1", Body: "once", DueAt: 1})
 	repeat := mustAddReminder(t, s, Reminder{To: "sre", Body: "repeat", Every: "day 09:00", DueAt: 1})
 
+	// The repeat has failed before: the next occurrence starts afresh.
+	if _, _, err := s.SendReminder(repeat); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RetryReminder(repeat, 1); err != nil {
+		t.Fatal(err)
+	}
 	for id, next := range map[int64]int64{once: 0, repeat: 500} {
 		if ok, err := s.MailReminder(id, next); !ok || err != nil {
 			t.Fatalf("MailReminder %d: %v %v", id, ok, err)
@@ -165,6 +172,9 @@ func TestMailReminder(t *testing.T) {
 	}
 	if ok, err := s.MailReminder(once, 0); ok || err != nil {
 		t.Fatalf("second MailReminder: %v %v, want no-op", ok, err)
+	}
+	if r := mustReminder(t, s, repeat); r.Attempts != 0 {
+		t.Errorf("repeat attempts = %d, want 0", r.Attempts)
 	}
 	msgs, err := s.ListInboxMessages("sre", InboxUnread, 0)
 	if err != nil || len(msgs) != 2 {
@@ -206,17 +216,24 @@ func TestFinishAndRetryReminder(t *testing.T) {
 	id := mustAddReminder(t, s, Reminder{To: "head", Body: "x", Every: "day 09:00", DueAt: 7})
 
 	send(id)
-	if err := s.RetryReminder(id); err != nil {
+	if err := s.RetryReminder(id, 70); err != nil {
 		t.Fatal(err)
 	}
-	if r := mustReminder(t, s, id); r.Status != ReminderPending || r.DueAt != 7 || r.MessageID != 0 {
+	if r := mustReminder(t, s, id); r.Status != ReminderPending || r.DueAt != 70 || r.MessageID != 0 || r.Attempts != 1 {
 		t.Errorf("after retry: %+v", r)
+	}
+	// Not sent any more: a second retry changes nothing.
+	if err := s.RetryReminder(id, 80); err != nil {
+		t.Fatal(err)
+	}
+	if r := mustReminder(t, s, id); r.DueAt != 70 || r.Attempts != 1 {
+		t.Errorf("after retry of a pending one: %+v", r)
 	}
 	send(id)
 	if err := s.FinishReminder(id, 900); err != nil {
 		t.Fatal(err)
 	}
-	if r := mustReminder(t, s, id); r.Status != ReminderPending || r.DueAt != 900 || r.MessageID != 0 {
+	if r := mustReminder(t, s, id); r.Status != ReminderPending || r.DueAt != 900 || r.MessageID != 0 || r.Attempts != 0 {
 		t.Errorf("after finish with a next time: %+v", r)
 	}
 	send(id)
@@ -245,7 +262,7 @@ func TestCancelReminder(t *testing.T) {
 	if err := s.FinishReminder(id, 900); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RetryReminder(id); err != nil {
+	if err := s.RetryReminder(id, 1); err != nil {
 		t.Fatal(err)
 	}
 	if r := mustReminder(t, s, id); r.Status != ReminderCancelled {
@@ -276,6 +293,12 @@ func TestMoveReminders(t *testing.T) {
 	if _, _, err := s.SendReminder(sent); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.RetryReminder(sent, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.SendReminder(sent); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.CancelReminder(cancelled); err != nil {
 		t.Fatal(err)
 	}
@@ -287,6 +310,9 @@ func TestMoveReminders(t *testing.T) {
 		if r := mustReminder(t, s, id); r.To != "new" || r.Status != ReminderPending || r.MessageID != 0 {
 			t.Errorf("moved: %+v", r)
 		}
+	}
+	if r := mustReminder(t, s, sent); r.Attempts != 1 {
+		t.Errorf("moved attempts = %d, want 1", r.Attempts)
 	}
 	if r := mustReminder(t, s, cancelled); r.To != "old" || r.Status != ReminderCancelled {
 		t.Errorf("cancelled: %+v", r)
