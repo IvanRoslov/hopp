@@ -1,0 +1,297 @@
+package store
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func mustAddReminder(t *testing.T, s *Store, r Reminder) int64 {
+	t.Helper()
+	id, err := s.AddReminder(r)
+	if err != nil {
+		t.Fatalf("AddReminder: %v", err)
+	}
+	return id
+}
+
+func mustReminder(t *testing.T, s *Store, id int64) Reminder {
+	t.Helper()
+	r, err := s.GetReminder(id)
+	if err != nil {
+		t.Fatalf("GetReminder %d: %v", id, err)
+	}
+	return r
+}
+
+func reminderIDs(t *testing.T) func([]Reminder, error) []int64 {
+	return func(rs []Reminder, err error) []int64 {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := []int64{}
+		for _, r := range rs {
+			ids = append(ids, r.ID)
+		}
+		return ids
+	}
+}
+
+func TestReminderRoundTrip(t *testing.T) {
+	s := openTestStore(t)
+	in := Reminder{To: "head", From: "w1", Body: "check \"it\"\nnow", Every: "mon 10:00", DueAt: 100}
+	id := mustAddReminder(t, s, in)
+
+	got := mustReminder(t, s, id)
+	if got.CreatedAt == 0 {
+		t.Errorf("CreatedAt not set")
+	}
+	want := in
+	want.ID, want.Source, want.Status, want.CreatedAt = id, ReminderSet, ReminderPending, got.CreatedAt
+	if got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+	if _, err := s.GetReminder(id + 1); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown reminder: %v", err)
+	}
+}
+
+func TestReminderText(t *testing.T) {
+	at := time.Date(2026, 12, 25, 9, 5, 0, 0, time.Local).Unix()
+	r := Reminder{ID: 7, Source: ReminderSet, Body: "ship it", CreatedAt: at}
+	if got, want := r.Text(), "[hopp] Reminder #7 (set 2026-12-25 09:05): ship it"; got != want {
+		t.Errorf("Text = %q, want %q", got, want)
+	}
+	r.Source = ReminderWatch
+	if got, want := r.Text(), "[hopp] ship it"; got != want {
+		t.Errorf("Text = %q, want %q", got, want)
+	}
+}
+
+func TestAddReminderLimit(t *testing.T) {
+	s := openTestStore(t)
+	// Watch notices are not counted against the limit.
+	mustAddReminder(t, s, Reminder{To: "head", Body: "w", Source: ReminderWatch, DueAt: 1})
+	var first int64
+	for i := 0; i < MaxPendingReminders; i++ {
+		id := mustAddReminder(t, s, Reminder{To: "head", Body: "x", DueAt: 1})
+		if first == 0 {
+			first = id
+		}
+	}
+	if _, err := s.AddReminder(Reminder{To: "head", Body: "one more", DueAt: 1}); !errors.Is(err, ErrTooManyReminders) {
+		t.Fatalf("51st: %v, want ErrTooManyReminders", err)
+	}
+	if n := count(t, s, `SELECT count(*) FROM reminders WHERE body = 'one more'`); n != 0 {
+		t.Errorf("the refused reminder was stored")
+	}
+	mustAddReminder(t, s, Reminder{To: "head", Body: "w", Source: ReminderWatch, DueAt: 1})
+	mustAddReminder(t, s, Reminder{To: "other", Body: "x", DueAt: 1})
+	// Only pending ones count.
+	if err := s.CancelReminder(first); err != nil {
+		t.Fatal(err)
+	}
+	mustAddReminder(t, s, Reminder{To: "head", Body: "x", DueAt: 1})
+}
+
+func TestListAndDueReminders(t *testing.T) {
+	s := openTestStore(t)
+	late := mustAddReminder(t, s, Reminder{To: "a", Body: "late", DueAt: 30})
+	early := mustAddReminder(t, s, Reminder{To: "b", Body: "early", DueAt: 10})
+	sent := mustAddReminder(t, s, Reminder{To: "a", Body: "sent", DueAt: 10})
+	gone := mustAddReminder(t, s, Reminder{To: "a", Body: "gone", DueAt: 5})
+	if _, ok, err := s.SendReminder(sent); !ok || err != nil {
+		t.Fatalf("SendReminder: %v %v", ok, err)
+	}
+	if err := s.CancelReminder(gone); err != nil {
+		t.Fatal(err)
+	}
+
+	ids := reminderIDs(t)
+	for name, c := range map[string]struct{ got, want []int64 }{
+		"open, everyone": {ids(s.ListReminders("", false)), []int64{early, sent, late}},
+		"open, a":        {ids(s.ListReminders("a", false)), []int64{sent, late}},
+		"all, a":         {ids(s.ListReminders("a", true)), []int64{gone, sent, late}},
+		"due at 9":       {ids(s.DueReminders(9)), []int64{}},
+		"due at 10":      {ids(s.DueReminders(10)), []int64{early}},
+		"due at 30":      {ids(s.DueReminders(30)), []int64{early, late}},
+		"sent":           {ids(s.SentReminders()), []int64{sent}},
+	} {
+		if !slices.Equal(c.got, c.want) {
+			t.Errorf("%s: %v, want %v", name, c.got, c.want)
+		}
+	}
+}
+
+func TestSendReminderMakesOneMessage(t *testing.T) {
+	s := openTestStore(t)
+	id := mustAddReminder(t, s, Reminder{To: "head", From: "w1", Body: "do it", DueAt: 1})
+
+	msgID, ok, err := s.SendReminder(id)
+	if !ok || err != nil {
+		t.Fatalf("SendReminder: %v %v", ok, err)
+	}
+	if _, ok, err := s.SendReminder(id); ok || err != nil {
+		t.Fatalf("second SendReminder: %v %v, want no-op", ok, err)
+	}
+	if n := count(t, s, `SELECT count(*) FROM messages`); n != 1 {
+		t.Fatalf("messages = %d, want 1", n)
+	}
+	r := mustReminder(t, s, id)
+	if r.Status != ReminderSent || r.MessageID != msgID {
+		t.Errorf("reminder = %+v, want sent with message %d", r, msgID)
+	}
+	m, err := s.GetMessage(msgID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ToSession != "head" || m.FromSession != "" || m.Status != "queued" || m.Body != r.Text() || m.CreatedAt == 0 {
+		t.Errorf("message = %+v", m)
+	}
+}
+
+func TestMailReminder(t *testing.T) {
+	s := openStoreWithAgent(t)
+	once := mustAddReminder(t, s, Reminder{To: "sre", From: "w1", Body: "once", DueAt: 1})
+	repeat := mustAddReminder(t, s, Reminder{To: "sre", Body: "repeat", Every: "day 09:00", DueAt: 1})
+
+	for id, next := range map[int64]int64{once: 0, repeat: 500} {
+		if ok, err := s.MailReminder(id, next); !ok || err != nil {
+			t.Fatalf("MailReminder %d: %v %v", id, ok, err)
+		}
+	}
+	if ok, err := s.MailReminder(once, 0); ok || err != nil {
+		t.Fatalf("second MailReminder: %v %v, want no-op", ok, err)
+	}
+	msgs, err := s.ListInboxMessages("sre", InboxUnread, 0)
+	if err != nil || len(msgs) != 2 {
+		t.Fatalf("mail = %d %v, want 2", len(msgs), err)
+	}
+	for _, m := range msgs {
+		if m.From != "" || !strings.HasPrefix(m.Body, "[hopp] Reminder #") {
+			t.Errorf("mail = %+v", m)
+		}
+	}
+	if r := mustReminder(t, s, once); r.Status != ReminderDone {
+		t.Errorf("once = %+v, want done", r)
+	}
+	if r := mustReminder(t, s, repeat); r.Status != ReminderPending || r.DueAt != 500 {
+		t.Errorf("repeat = %+v, want pending at 500", r)
+	}
+}
+
+// Without the mailbox nothing is written, so the reminder must stay pending.
+func TestMailReminderWithoutMailboxKeepsIt(t *testing.T) {
+	s := openTestStore(t)
+	id := mustAddReminder(t, s, Reminder{To: "ghost", Body: "x", DueAt: 1})
+	if ok, err := s.MailReminder(id, 0); ok || err == nil {
+		t.Fatalf("MailReminder: %v %v, want an error", ok, err)
+	}
+	if r := mustReminder(t, s, id); r.Status != ReminderPending {
+		t.Errorf("reminder = %+v, want still pending", r)
+	}
+}
+
+func TestFinishAndRetryReminder(t *testing.T) {
+	s := openTestStore(t)
+	send := func(id int64) {
+		t.Helper()
+		if _, ok, err := s.SendReminder(id); !ok || err != nil {
+			t.Fatalf("SendReminder: %v %v", ok, err)
+		}
+	}
+	id := mustAddReminder(t, s, Reminder{To: "head", Body: "x", Every: "day 09:00", DueAt: 7})
+
+	send(id)
+	if err := s.RetryReminder(id); err != nil {
+		t.Fatal(err)
+	}
+	if r := mustReminder(t, s, id); r.Status != ReminderPending || r.DueAt != 7 || r.MessageID != 0 {
+		t.Errorf("after retry: %+v", r)
+	}
+	send(id)
+	if err := s.FinishReminder(id, 900); err != nil {
+		t.Fatal(err)
+	}
+	if r := mustReminder(t, s, id); r.Status != ReminderPending || r.DueAt != 900 || r.MessageID != 0 {
+		t.Errorf("after finish with a next time: %+v", r)
+	}
+	send(id)
+	if err := s.FinishReminder(id, 0); err != nil {
+		t.Fatal(err)
+	}
+	if r := mustReminder(t, s, id); r.Status != ReminderDone {
+		t.Errorf("after finish: %+v", r)
+	}
+}
+
+// The heartbeat works from a list it read earlier: a reminder cancelled in
+// between must not come back.
+func TestCancelReminder(t *testing.T) {
+	s := openTestStore(t)
+	if err := s.CancelReminder(99); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown: %v, want ErrNotFound", err)
+	}
+	id := mustAddReminder(t, s, Reminder{To: "head", Body: "x", DueAt: 1})
+	if _, _, err := s.SendReminder(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CancelReminder(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishReminder(id, 900); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RetryReminder(id); err != nil {
+		t.Fatal(err)
+	}
+	if r := mustReminder(t, s, id); r.Status != ReminderCancelled {
+		t.Errorf("reminder = %+v, want cancelled", r)
+	}
+
+	done := mustAddReminder(t, s, Reminder{To: "head", Body: "x", DueAt: 1})
+	if _, _, err := s.SendReminder(done); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishReminder(done, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CancelReminder(done); err != nil {
+		t.Fatal(err)
+	}
+	if r := mustReminder(t, s, done); r.Status != ReminderDone {
+		t.Errorf("reminder = %+v, want still done", r)
+	}
+}
+
+func TestMoveReminders(t *testing.T) {
+	s := openTestStore(t)
+	pending := mustAddReminder(t, s, Reminder{To: "old", Body: "p", DueAt: 1})
+	sent := mustAddReminder(t, s, Reminder{To: "old", Body: "s", DueAt: 1})
+	cancelled := mustAddReminder(t, s, Reminder{To: "old", Body: "c", DueAt: 1})
+	other := mustAddReminder(t, s, Reminder{To: "other", Body: "o", DueAt: 1})
+	if _, _, err := s.SendReminder(sent); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CancelReminder(cancelled); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.MoveReminders("old", "new"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{pending, sent} {
+		if r := mustReminder(t, s, id); r.To != "new" || r.Status != ReminderPending || r.MessageID != 0 {
+			t.Errorf("moved: %+v", r)
+		}
+	}
+	if r := mustReminder(t, s, cancelled); r.To != "old" || r.Status != ReminderCancelled {
+		t.Errorf("cancelled: %+v", r)
+	}
+	if r := mustReminder(t, s, other); r.To != "other" {
+		t.Errorf("other: %+v", r)
+	}
+}

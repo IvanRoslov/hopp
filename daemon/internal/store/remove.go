@@ -9,7 +9,8 @@ import (
 // them, in one transaction: their claude_launches and permission_prompts
 // rows, the messages addressed TO them (with those messages' Claude delivery
 // rows and consumed proof records, by ON DELETE CASCADE), their events, and
-// their token usage (session_usage, session_stats), and their asks.
+// their token usage (session_usage, session_stats), their asks, and the
+// reminders addressed to them unless a mailbox of that name exists.
 // Messages they SENT to sessions that remain are kept; their from_session
 // keeps the old id as text. The caller checks that removal is allowed
 // (session.Manager.Remove): a set whose sessions are referenced as parents
@@ -46,6 +47,8 @@ func (s *Store) RemoveSessions(ids []string) error {
 		`DELETE FROM session_usage WHERE session_id IN (` + marks + `)`,
 		`DELETE FROM session_stats WHERE session_id IN (` + marks + `)`,
 		`DELETE FROM asks WHERE from_session IN (` + marks + `)`,
+		// A mailbox of the same name still receives them.
+		`DELETE FROM reminders WHERE to_session IN (` + marks + `) AND to_session NOT IN (SELECT name FROM mailboxes)`,
 		`DELETE FROM sessions WHERE id IN (` + marks + `)`,
 	} {
 		if _, err := tx.Exec(q, args...); err != nil {
