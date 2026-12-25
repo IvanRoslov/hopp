@@ -179,9 +179,13 @@ func registerReminderRoutes(mux *http.ServeMux, d Deps) {
 		if !checkRecipient(w, d, req.To) {
 			return
 		}
-		if err := d.Store.MoveReminders(req.From, req.To); err != nil {
-			writeErr(w, http.StatusInternalServerError, "internal_error", err.Error())
-			return
+		// Onto its own name there is nothing to move, and moving would put a
+		// sent reminder back to pending, to be sent twice.
+		if req.From != req.To {
+			if err := d.Store.MoveReminders(req.From, req.To); err != nil {
+				writeErr(w, http.StatusInternalServerError, "internal_error", err.Error())
+				return
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})

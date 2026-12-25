@@ -74,13 +74,23 @@ func newRemindCmd() *cobra.Command {
 				if err != nil {
 					return &usageError{message: err.Error()}
 				}
+				// The daemon's own allowance for a time that is just behind.
+				if time.Since(t) > time.Minute {
+					return &usageError{message: "the time " + at + " is in the past"}
+				}
 				req["due_at"] = t.Unix()
 			default:
-				// The daemon reads the schedule; an empty one it would take as absent.
-				if every == "" {
-					return &usageError{message: "--every wants a schedule, like \"day 09:00\" or \"mon,thu 10:00\""}
+				// Checked here to refuse as --in and --at do; the daemon
+				// computes the times from the text.
+				if _, err := remind.ParseEvery(every); err != nil {
+					return &usageError{message: "--every: " + err.Error()}
 				}
 				req["every"] = every
+			}
+			// A blank --to, from an unset variable perhaps, must not turn
+			// into a reminder to the caller.
+			if cmd.Flags().Changed("to") && strings.TrimSpace(to) == "" {
+				return &usageError{message: "--to wants a session or a mailbox name"}
 			}
 			from := os.Getenv("HOPP_SESSION_ID")
 			if from != "" {

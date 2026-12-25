@@ -211,3 +211,21 @@ func TestReminderMove(t *testing.T) {
 		from = to
 	}
 }
+
+// Moving a name onto itself must not resend a reminder already on its way.
+func TestReminderMoveToSameNameKeepsSent(t *testing.T) {
+	e := newAPIEnv(t)
+	e.create(t, map[string]any{"dir": t.TempDir(), "id": "s1"})
+	a := addReminder(t, e, map[string]any{"to": "s1", "body": "a", "due_at": in(time.Hour)})
+	msgID, ok, err := e.st.SendReminder(a.ID, "s1")
+	if err != nil || !ok {
+		t.Fatalf("send: %v %v", ok, err)
+	}
+	if code := e.call(t, "POST", "/v1/reminders/move", map[string]any{"from": "s1", "to": "s1"}, nil); code != http.StatusNoContent {
+		t.Fatalf("move: %d", code)
+	}
+	got, err := e.st.GetReminder(a.ID)
+	if err != nil || got.Status != store.ReminderSent || got.MessageID != msgID {
+		t.Errorf("after move = %+v, %v; want still sent with message %d", got, err, msgID)
+	}
+}
