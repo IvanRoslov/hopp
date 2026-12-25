@@ -16,11 +16,14 @@ import (
 // derived from Dir; an empty Profile.Agent means the configured default
 // agent. CallerID is the session the request came from, which may differ
 // from ParentID; SpawnDirs are the folders the new session may launch in.
+// Watcher is the session or mailbox told when the new session stalls or dies;
+// it is never taken from the parent.
 type SpawnReq struct {
 	ID             string
 	ParentID       string
 	CallerID       string
 	SpawnDirs      []string
+	Watcher        string
 	Dir            string
 	Labels         map[string]string
 	Profile        LaunchProfile
@@ -72,6 +75,10 @@ func (m *Manager) Spawn(ctx context.Context, req SpawnReq) (store.Session, error
 	labels := mergeLabels(parent.Labels, req.Labels)
 	spawnDirs, err := m.spawnDirs(req, parent)
 	if err != nil {
+		return store.Session{}, err
+	}
+
+	if err := m.checkWatcher(req.Watcher); err != nil {
 		return store.Session{}, err
 	}
 
@@ -128,6 +135,7 @@ func (m *Manager) Spawn(ctx context.Context, req SpawnReq) (store.Session, error
 			PermissionMode: req.PermissionMode,
 			Env:            req.Env,
 			SpawnDirs:      spawnDirs,
+			Watcher:        req.Watcher,
 		}
 
 		if err := m.st.AddSession(sess); err != nil {
@@ -210,6 +218,26 @@ func (m *Manager) Spawn(ctx context.Context, req SpawnReq) (store.Session, error
 	}
 
 	return m.st.GetSession(id)
+}
+
+// checkWatcher refuses a watcher that is neither a session, in any state, nor
+// a mailbox: a mistyped name would never hear anything.
+func (m *Manager) checkWatcher(watcher string) error {
+	if watcher == "" {
+		return nil
+	}
+	_, err := m.st.GetSession(watcher)
+	if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	isBox, err := m.st.HasMailbox(watcher)
+	if err != nil {
+		return err
+	}
+	if !isBox {
+		return validationErr("watcher_unknown", "watcher is no session or mailbox: "+watcher)
+	}
+	return nil
 }
 
 // mergeLabels returns the parent's labels overlaid with the request's: the

@@ -42,7 +42,7 @@ import { HARNESS_EFFORTS, HARNESSES, LABEL } from '../../shared/shell';
 import { submissionOptionKind } from '../../shared/submission';
 import { SLUG_PATTERN, slugify } from '../../shared/slug';
 import type { Ask, DaemonEvent, Session, Waiting } from '../../shared/types';
-import { DaemonError, DaemonUnavailable, type DaemonClient } from '../daemon/client';
+import { DaemonError, DaemonUnavailable, noSuchRoute, type DaemonClient } from '../daemon/client';
 import { RunError, type Runner } from './exec';
 import { Github } from './github';
 import { KeyedQueue } from './lock';
@@ -496,6 +496,7 @@ export class ShellService {
         dir, id, profile: orch.name,
         labels,
         spawn_dirs: spawnDirs, system_prompt: systemPrompt, message: brief,
+        ...(startedBy ? { watcher: startedBy } : {}),
       });
     } catch (err) {
       // A spawn that may have happened is never undone under a live session.
@@ -868,6 +869,26 @@ export class ShellService {
     }
   }
 
+  // cancelReminders cancels what still waits for name. A daemon without
+  // reminders has nothing to cancel.
+  private async cancelReminders(name: string): Promise<void> {
+    try {
+      for (const r of await this.d.client.listReminders(name)) await this.d.client.cancelReminder(r.id);
+    } catch (err) {
+      if (!noSuchRoute(err)) throw err;
+    }
+  }
+
+  // moveReminders hands the reminders and watched tasks of a renamed agent to
+  // its new name. A daemon without reminders has none to move.
+  private async moveReminders(from: string, to: string): Promise<void> {
+    try {
+      await this.d.client.moveReminders(from, to);
+    } catch (err) {
+      if (!noSuchRoute(err)) throw err;
+    }
+  }
+
   createAgent(input: LongAgentInput): Promise<Result<LongAgent>> {
     return guard(async () => {
       const name = (input.name ?? '').trim();
@@ -934,6 +955,8 @@ export class ShellService {
       if (!a) return fail('agent_not_found', `No agent "${name}"`);
       const s = await this.sessionOrNull(name);
       if (s && LIVE.has(s.state)) return fail('agent_running', 'Stop the agent before removing it');
+      // Before the store: a failure leaves the agent there to try again.
+      await this.cancelReminders(name);
       await this.d.store.update((st) => {
         st.agents = st.agents.filter((x) => x.name !== name);
       });
@@ -961,7 +984,14 @@ export class ShellService {
         k.name = to;
         return ok({ ...k });
       }).catch(refusedResult<LongAgent>);
-      if (r.ok) await this.dropEmptyMailbox(name);
+      if (!r.ok) return r;
+      try {
+        await this.moveReminders(name, to);
+      } catch (err) {
+        // The old mailbox stays, so what still goes to the old name waits there.
+        return fail('reminders_not_moved', `The agent was renamed to ${to}, but its reminders were not moved: ${(err as Error).message}`);
+      }
+      await this.dropEmptyMailbox(name);
       return r;
     });
   }

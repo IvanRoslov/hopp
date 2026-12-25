@@ -221,6 +221,29 @@ describe('agentText', () => {
   });
 });
 
+describe('reminders in the start text', () => {
+  it('tells a long-lived agent how to set, list and cancel them, and when', () => {
+    const t = agentText({ toolsPrompt: TOOLS });
+    for (const w of [
+      '## Reminders',
+      '`hopp remind "<text>" --in <delay>`',
+      '`hopp remind "<text>" --at "<YYYY-MM-DD HH:MM>"`',
+      '`hopp remind "<text>" --every "<schedule>"`',
+      '`hopp reminders`',
+      '`hopp reminders cancel <id>...`',
+      'Nothing wakes you between messages, so set a reminder for anything you must return to. Write it so that it makes sense without this conversation: what to do, where the files are, what result you expected.',
+    ]) expect(t).toContain(w);
+    expect(t.slice(t.indexOf('## Reminders'), t.indexOf('## Tools'))).not.toContain('\u2014');
+  });
+
+  it('leaves orchestrators and workers without the section', () => {
+    for (const t of [orch(), workerText({ project: project(), taskId: 'x', title: 'X', toolsPrompt: TOOLS })]) {
+      expect(t).not.toContain('## Reminders');
+      expect(t).not.toContain('hopp remind');
+    }
+  });
+});
+
 describe('a task started by an agent', () => {
   it('tells the orchestrator whom to report to, and only then', () => {
     const t = orch({ startedBy: 'cto' });

@@ -355,7 +355,7 @@ func TestSessionJSONHasNoScenarioKeys(t *testing.T) {
 	// question a session waits on) are omitted when empty.
 	allowed := map[string]bool{"id": true, "parent": true, "dir": true, "labels": true, "agent": true, "profile": true, "model": true,
 		"effort": true, "state": true, "activity": true, "created_at": true, "updated_at": true, "children": true, "question": true,
-		"spawn_dirs": true}
+		"spawn_dirs": true, "watcher": true}
 	if err := e.st.SetPendingQuiz("s1", `{"questions":[{"question":"Q?","header":"H","multiSelect":false,"options":[{"label":"A"}]}],"asked_at":1}`); err != nil {
 		t.Fatal(err)
 	}

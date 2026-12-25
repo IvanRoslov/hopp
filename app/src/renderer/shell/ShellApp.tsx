@@ -180,6 +180,7 @@ function Window(props: { bridge: HoppBridge }) {
           sessions={sessions}
           mail={mail[agent.name] ?? 0}
           panel={route.panel ?? null}
+          arrivedWith={route.error}
           go={setRoute}
           refreshSession={refresh}
         />

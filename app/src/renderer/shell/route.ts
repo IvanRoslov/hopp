@@ -1,4 +1,6 @@
 // The page's routes. The left column and the work area render from one.
+import type { ShellError } from '../../shared/shell';
+
 export type SettingsTab = 'projects' | 'models' | 'tools' | 'lessons';
 // 'artifacts' is offered only by a task (see TaskView); an agent has none.
 export type Panel = 'questions' | 'details' | 'artifacts' | null;
@@ -10,7 +12,8 @@ export type Route =
   | { k: 'newProject' }
   | { k: 'project'; slug: string }
   | { k: 'task'; id: string; panel?: Panel; session?: string; pipelinePanel?: PipelinePanel | null; focusAskId?: number }
-  | { k: 'agent'; name: string; panel?: Panel }
+  // error: what to say on the agent's page, from an action that ended there.
+  | { k: 'agent'; name: string; panel?: Panel; error?: ShellError }
   | { k: 'newAgent' }
   | { k: 'pipelines'; id?: string }
   | { k: 'settings'; tab: SettingsTab };

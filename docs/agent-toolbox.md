@@ -1,5 +1,5 @@
 ---
-last-verified: 2026-12-08 (hopp pipeline save and stage set, on pipeline-edit-cli)
+last-verified: 2026-12-25 (hopp remind, hopp reminders and run --watcher, on reminders-watcher)
 canonical: true
 ---
 
@@ -61,6 +61,7 @@ bin/hopp waiting                       # everything that waits for the human: op
 bin/hopp run <dir> --profile <p> --permission-mode manual   # Claude Code without skipped permission prompts
 bin/hopp run <dir> --spawn-dir <path>  # the new session may launch sessions only under <path> (repeatable)
 bin/hopp run <dir> --label k=          # do not inherit label k from the parent
+bin/hopp run <dir> --watcher <id>      # <id>, a session or a mailbox, is told once when the new session stalls or dies
 bin/hopp answer <id> [<choice>]        # show or answer the question a session's screen waits on
 bin/hopp asks [--all] [--label k=v]    # decision requests; answer one with:
 bin/hopp reply <ask-id> [<choice>] [-m <text>]
@@ -73,6 +74,16 @@ bin/hopp inbox [--mailbox <id>]        # a mailbox's unread messages; inbox next
 ```
 
 Inside a session an agent asks with `hopp ask "<text>" [--option <choice>]… [--wait]` and withdraws with `hopp ask withdraw <ask-id>`.
+
+Reminders, texts handed back when they are due (to the calling session, or `--to <session or mailbox>`, which a plain terminal must give):
+
+```bash
+bin/hopp remind "<text>" --in 30m                    # once, after minutes, hours (48h) or days (3d); prints the id and the time
+bin/hopp remind "<text>" --at "2026-12-28 10:00"     # once, at a local time; the text may also come from -f <file> or stdin
+bin/hopp remind "<text>" --every "mon,thu 10:00"     # again and again; "day 09:00" for every day
+bin/hopp reminders [--all]                           # this session's open reminders, or everyone's, with who set each and failed sends
+bin/hopp reminders cancel <id>...
+```
 
 A second copy of the app against the live daemon, with its own store (the human's open app keeps its own): `HOPP_APP_HOME=<folder> npm --prefix app run dev` (or the built app); the daemon, worktrees and artifacts stay in `~/.hopp`.
 

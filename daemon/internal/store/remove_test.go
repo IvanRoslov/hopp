@@ -3,6 +3,7 @@ package store
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -153,5 +154,30 @@ func TestRemoveKeepsRemainingSessionsClaudeProof(t *testing.T) {
 	}
 	if m, _ := st.GetMessage(k2.MessageID); m.Status != "delivered" {
 		t.Errorf("status %s", m.Status)
+	}
+}
+
+// A session's reminders go with it, unless a mailbox of that name keeps the
+// name alive to receive them.
+func TestRemoveSessionsReminders(t *testing.T) {
+	st := openTestStore(t)
+	for _, id := range []string{"gone", "boxed"} {
+		if err := st.AddSession(Session{ID: id, Agent: "claude-code", WorktreePath: "/tmp/" + id, TmuxName: id, State: "killed"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.AddMailbox("boxed"); err != nil {
+		t.Fatal(err)
+	}
+	mustAddReminder(t, st, Reminder{To: "gone", Body: "x", DueAt: 1})
+	mustAddReminder(t, st, Reminder{To: "gone", Body: "w", Source: ReminderWatch, DueAt: 1})
+	kept := mustAddReminder(t, st, Reminder{To: "boxed", Body: "x", DueAt: 1})
+	fromGone := mustAddReminder(t, st, Reminder{To: "keep", From: "gone", Body: "x", DueAt: 1})
+
+	if err := st.RemoveSessions([]string{"gone", "boxed"}); err != nil {
+		t.Fatalf("RemoveSessions: %v", err)
+	}
+	if got, want := reminderIDs(t)(st.ListReminders("", true)), []int64{kept, fromGone}; !slices.Equal(got, want) {
+		t.Errorf("reminders left: %v, want %v", got, want)
 	}
 }

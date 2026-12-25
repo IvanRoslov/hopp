@@ -1,7 +1,7 @@
 ---
 kind: leaf
 up: [[docs/daemon/README]]
-verified: 2026-11-18 — fact 1 against the code on main (a2c307c) on branch session-id-100; fact 8 against the code on main (be30b99) and a live codex-cli 0.166.0 run; agy in fact 9 by a live run of agy 1.5.14 on branch agy-harness, 2026-11-21; the rest 2026-11-15 against main (1ddc9bd) and the live runs of all five harnesses against ~/.hopp; fact 9's absolute hook paths by go test on hopp-lessons-fixes, 2026-11-25
+verified: 2026-12-25 — fact 11's reminders against the code on branch reminders-watcher (store/remove.go); 2026-11-18 — fact 1 against the code on main (a2c307c) on branch session-id-100; fact 8 against the code on main (be30b99) and a live codex-cli 0.166.0 run; agy in fact 9 by a live run of agy 1.5.14 on branch agy-harness, 2026-11-21; the rest 2026-11-15 against main (1ddc9bd) and the live runs of all five harnesses against ~/.hopp; fact 9's absolute hook paths by go test on hopp-lessons-fixes, 2026-11-25
 ---
 
 # Sessions: launch, stop, restore, reconcile, remove
@@ -21,7 +21,7 @@ A session is one tmux session running one agent in one folder. This leaf says ho
 ### Removing a session
 
 10. `hopp rm <id>` removes only an ended session: a live one is refused (`session_live`), one with descendants needs `--recursive` and then every descendant must have ended too (`session_has_children`), and a session that still has a message to it queued, delivering or accepted is refused (`session_delivery_pending`). `hopp rm --ended` removes every ended session at once.
-11. Removal deletes, in one step, hopp's own record of the session: the session, the messages to it, its events, its token usage and its asks. Messages it sent to sessions that remain are kept, and nothing outside hopp's database (the folder, the agent's journals, the tmux session) is touched.
+11. Removal deletes, in one step, hopp's own record of the session: the session, the messages to it, its events, its token usage, its asks, and the reminders to it unless a mailbox of that name still takes them. Messages it sent to sessions that remain are kept, and nothing outside hopp's database (the folder, the agent's journals, the tmux session) is touched.
 12. With Pi, an id launched again in the same folder continues the old conversation, because Pi keys its journal by that id; for a fresh start use another id or another folder.
 
 Code: [session](daemon/internal/session), [runtime](daemon/internal/runtime), [agent](daemon/internal/agent), [store](daemon/internal/store), [cli](daemon/internal/cli)
