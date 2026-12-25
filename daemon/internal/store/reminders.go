@@ -25,7 +25,9 @@ const (
 )
 
 // MaxPendingReminders bounds the pending reminders of one recipient, against
-// an agent that sets them in a loop.
+// an agent that sets them in a loop. A retry or a move may take a recipient
+// past it on purpose: losing a reminder is worse, and the limit only guards
+// against an agent that keeps adding.
 const MaxPendingReminders = 50
 
 // ErrTooManyReminders means the recipient already has MaxPendingReminders.

@@ -67,6 +67,42 @@ func TestNextAcrossDaylightSaving(t *testing.T) {
 	}
 }
 
+// Santiago and Havana skip midnight itself, so 00:30 does not exist on the
+// day of the change; that day still has its one occurrence.
+func TestNextAcrossSkippedMidnight(t *testing.T) {
+	for zone, gap := range map[string]time.Time{
+		"America/Santiago": time.Date(2026, 9, 6, 0, 0, 0, 0, time.UTC),
+		"America/Havana":   time.Date(2026, 3, 8, 0, 0, 0, 0, time.UTC),
+	} {
+		loc, err := time.LoadLocation(zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := mustEvery(t, "day 00:30")
+		from := time.Date(gap.Year(), gap.Month(), gap.Day()-3, 12, 0, 0, 0, loc)
+		at := from
+		for i := 1; i <= 5; i++ {
+			at = e.Next(at)
+			want := from.AddDate(0, 0, i).Format("2006-01-02")
+			if got := at.Format("2006-01-02"); got != want {
+				t.Errorf("%s: occurrence %d falls at %s, want on %s", zone, i, at, want)
+				break
+			}
+		}
+	}
+}
+
+func TestNextWeekdayAcrossSkippedMidnight(t *testing.T) {
+	loc, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := mustEvery(t, "sun 00:30").Next(time.Date(2026, 9, 3, 12, 0, 0, 0, loc))
+	if d := got.Format("Mon 2006-01-02"); d != "Sun 2026-09-06" {
+		t.Fatalf("Next = %s, want Sun 2026-09-06", got)
+	}
+}
+
 // Asked during the second pass through the doubled hour, the day's one
 // occurrence is over.
 func TestNextAfterDoubledHour(t *testing.T) {
