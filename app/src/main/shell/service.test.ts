@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { FakeDaemon, makeLesson, makeProfile, makeSession } from '../../../test/fakeDaemon';
+import { FakeDaemon, makeLesson, makeProfile, makeReminder, makeSession } from '../../../test/fakeDaemon';
 import type { PipelineInput, ProjectInput, ShellState, TaskInput } from '../../shared/shell';
 import { DaemonClient } from '../daemon/client';
 import { makeRunner, RunError, type Runner } from './exec';
@@ -529,6 +529,15 @@ describe('task launch', () => {
     const r = await svc.createTask(taskInput({ brief: '!!! ???' }));
     expect(r.ok && r.value.id).toBe('task');
   });
+
+  it('names the starting agent as the watcher of the orchestrator, and nobody when the human starts it', async () => {
+    d.sessions.push(makeSession('cto', { labels: { 'hopp.agent': 'cto' } }));
+    await project();
+    expect((await svc.createTask(taskInput({ startedBy: 'cto' }))).ok).toBe(true);
+    expect(d.created.at(-1)!['watcher']).toBe('cto');
+    expect((await svc.createTask(taskInput())).ok).toBe(true);
+    expect(d.created.at(-1)).not.toHaveProperty('watcher');
+  });
 });
 
 describe('task lifecycle', () => {
@@ -890,6 +899,73 @@ describe('long-lived agents', () => {
     await svc.startAgent('boss');
     const r = await svc.renameAgent('boss', 'chief');
     expect(!r.ok && r.error.code).toBe('agent_running');
+  });
+
+  const reminderCalls = () => d.requests.filter((r) => r.url.startsWith('/v1/reminders')).map((r) => `${r.method} ${r.url} ${r.body}`.trim());
+  // What a daemon without these routes answers: hopp's catch-all, or plain text.
+  const OLD_DAEMON = [
+    { status: 404, body: { error: { code: 'not_found', message: 'resource not found' } } },
+    { status: 404, body: '404 page not found' },
+  ];
+  const BROKEN = { status: 500, body: { error: { code: 'internal_error', message: 'database is locked' } } };
+
+  it('rename moves the reminders to the new name, also when there are none', async () => {
+    await svc.createAgent({ name: 'cto', profile: 'sonnet', dir: folder });
+    expect((await svc.renameAgent('cto', 'boss')).ok).toBe(true);
+    expect(reminderCalls()).toEqual(['POST /v1/reminders/move {"from":"cto","to":"boss"}']);
+    d.reminders = [makeReminder(1, 'boss')];
+    expect((await svc.renameAgent('boss', 'chief')).ok).toBe(true);
+    expect(d.reminders[0]!.to).toBe('chief');
+  });
+
+  it('rename that cannot move the reminders says the agent was renamed', async () => {
+    await svc.createAgent({ name: 'cto', profile: 'sonnet', dir: folder });
+    d.override.set('POST /v1/reminders/move', BROKEN);
+    const r = await svc.renameAgent('cto', 'boss');
+    expect(!r.ok && r.error).toEqual({ code: 'reminders_not_moved', message: 'The agent was renamed to boss, but its reminders were not moved: database is locked' });
+    expect((await svc.state()).agents.map((a) => a.name)).toEqual(['boss']);
+    // The old mailbox stays: what still goes to the old name waits there.
+    expect(d.mailboxes.map((b) => b.name).sort()).toEqual(['boss', 'cto']);
+  });
+
+  it('a daemon without reminders lets an agent be renamed and removed', async () => {
+    await svc.createAgent({ name: 'cto', profile: 'sonnet', dir: folder });
+    let name = 'cto';
+    for (const [i, answer] of OLD_DAEMON.entries()) {
+      d.override.set('POST /v1/reminders/move', answer);
+      expect((await svc.renameAgent(name, 'boss' + i)).ok).toBe(true);
+      name = 'boss' + i;
+    }
+    for (const answer of OLD_DAEMON) {
+      await svc.createAgent({ name: 'ops', profile: 'sonnet', dir: folder });
+      d.override.set('GET /v1/reminders', answer);
+      expect((await svc.removeAgent('ops')).ok).toBe(true);
+    }
+  });
+
+  it('remove cancels the open reminders addressed to the agent, and no others', async () => {
+    await svc.createAgent({ name: 'cto', profile: 'sonnet', dir: folder });
+    d.reminders = [
+      makeReminder(1, 'cto'), makeReminder(2, 'cto', { status: 'sent' }), makeReminder(3, 'cto', { status: 'done' }),
+      makeReminder(4, 'ops', { from: 'cto' }),
+    ];
+    expect((await svc.removeAgent('cto')).ok).toBe(true);
+    expect(d.reminders.map((r) => r.status)).toEqual(['cancelled', 'cancelled', 'done', 'pending']);
+    expect(reminderCalls()).toEqual(['GET /v1/reminders?to=cto', 'POST /v1/reminders/1/cancel', 'POST /v1/reminders/2/cancel']);
+  });
+
+  it('remove keeps the agent when its reminders cannot be cancelled', async () => {
+    await svc.createAgent({ name: 'cto', profile: 'sonnet', dir: folder });
+    d.reminders = [makeReminder(1, 'cto')];
+    for (const key of ['GET /v1/reminders', 'POST /v1/reminders/1/cancel']) {
+      d.override.set(key, BROKEN);
+      const r = await svc.removeAgent('cto');
+      expect(!r.ok && r.error, key).toEqual({ code: 'internal_error', message: 'database is locked' });
+      expect((await svc.state()).agents.map((a) => a.name)).toEqual(['cto']);
+      d.override.delete(key);
+    }
+    expect((await svc.removeAgent('cto')).ok).toBe(true);
+    expect(d.reminders[0]!.status).toBe('cancelled');
   });
 
   it('agentMail counts unread mail of agents that are switched off', async () => {

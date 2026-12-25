@@ -141,6 +141,7 @@ export function AgentView(props: {
   sessions: Session[];
   mail: number;
   panel: Panel;
+  arrivedWith?: ShellError | undefined;
   go: Go;
   refreshSession: (id: string) => void;
 }) {
@@ -151,7 +152,7 @@ export function AgentView(props: {
   const tree = sessionTree(agent.name, props.sessions);
   const [selected, setSelected] = useState(agent.name);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<ShellError | null>(null);
+  const [error, setError] = useState<ShellError | null>(props.arrivedWith ?? null);
   // Remove agent from the tmux-name error asks first, on its line.
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -273,10 +274,10 @@ export function AgentView(props: {
                 shell={shell}
                 agent={agent}
                 mail={props.mail}
-                onDone={(to) => {
+                onDone={(to, failed) => {
                   setRenaming(false);
                   setError(null);
-                  go({ k: 'agent', name: to, panel: 'details' });
+                  go({ k: 'agent', name: to, panel: 'details', ...(failed ? { error: failed } : {}) });
                 }}
                 onCancel={() => setRenaming(false)}
               />
@@ -305,7 +306,7 @@ export function AgentView(props: {
 // RenameAgent: a new name for an agent that is off, checked like a new
 // agent's. Unread mail cannot move with it (the daemon has no such call), so
 // when letters wait the rename says so and asks first.
-function RenameAgent(props: { shell: ShellBridge; agent: LongAgent; mail: number; onDone: (name: string) => void; onCancel: () => void }) {
+function RenameAgent(props: { shell: ShellBridge; agent: LongAgent; mail: number; onDone: (name: string, failed?: ShellError) => void; onCancel: () => void }) {
   const [name, setName] = useState(props.agent.name);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -317,6 +318,8 @@ function RenameAgent(props: { shell: ShellBridge; agent: LongAgent; mail: number
     try {
       const r = await props.shell.renameAgent(props.agent.name, to);
       if (r.ok) props.onDone(r.value.name);
+      // Renamed all the same: this page is gone with the old name.
+      else if (r.error.code === 'reminders_not_moved') props.onDone(to, r.error);
       else {
         setConfirming(false);
         setError(r.error.message);

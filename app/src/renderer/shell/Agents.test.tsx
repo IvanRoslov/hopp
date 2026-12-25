@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeBridge, makeAgent, makeProject } from '../../../test/bridge';
+import type { ShellBridge } from '../../shared/shell';
 
 vi.mock('../terminal/Terminal', () => ({ Terminal: () => <div data-testid="terminal" /> }));
 const { ShellApp } = await import('./ShellApp');
@@ -68,6 +69,28 @@ describe('an agent name a tmux session outside hopp holds', () => {
     expect(screen.getByTestId('agent-details').textContent).toContain('boss');
     expect(screen.getByTestId('work-view').querySelector('.top .name')!.textContent).toBe('boss');
     expect(screen.getByTestId('work-status').textContent).toBe('Off');
+  });
+});
+
+describe('a rename that left the reminders behind', () => {
+  it('opens the agent under its new name and says so there', async () => {
+    const f = await open();
+    const rename = vi.mocked(f.shell!.renameAgent);
+    const real = rename.getMockImplementation() as ShellBridge['renameAgent'];
+    const message = 'The agent was renamed to boss, but its reminders were not moved: database is locked';
+    rename.mockImplementationOnce(async (name, to) => {
+      await real(name, to);
+      return { ok: false, error: { code: 'reminders_not_moved', message } };
+    });
+    fireEvent.click(screen.getByTestId('actions-menu'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Rename…' }));
+    await flush();
+    const form = screen.getByTestId('rename-agent');
+    type(within(form).getByLabelText('New name'), 'boss');
+    fireEvent.click(within(form).getByRole('button', { name: 'Rename' }));
+    await flush();
+    expect(screen.getByTestId('work-view').querySelector('.top .name')!.textContent).toBe('boss');
+    expect(within(alertLine()).getByRole('alert').textContent).toContain(message);
   });
 });
 

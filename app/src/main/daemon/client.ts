@@ -30,6 +30,22 @@ export interface CreateSessionBody {
   profile?: string;
   system_prompt?: string;
   message?: string;
+  // The session told once when this one stalls or dies.
+  watcher?: string;
+}
+
+// Reminder is what the daemon will hand to session or mailbox `to` when it
+// falls due. Times are Unix seconds.
+export interface Reminder {
+  id: number;
+  to: string;
+  from: string;
+  body: string;
+  every: string;
+  source: 'reminder' | 'watch';
+  status: 'pending' | 'sent' | 'done' | 'cancelled';
+  due_at: number;
+  created_at: number;
 }
 
 // DaemonError is a request the daemon answered with an error status.
@@ -79,6 +95,13 @@ const UNAVAILABLE_CODES = new Set(['ENOENT', 'ECONNREFUSED', 'ECONNRESET', 'ENOT
 export function isUnavailableError(err: unknown): boolean {
   const code = (err as { code?: string } | null)?.code;
   return typeof code === 'string' && UNAVAILABLE_CODES.has(code);
+}
+
+// noSuchRoute: the daemon does not have the route asked for, as a daemon older
+// than the app does not. hopp's router says so with not_found and another
+// router with plain text; a thing that was not found has a code of its own.
+export function noSuchRoute(err: unknown): boolean {
+  return err instanceof DaemonError && err.status === 404 && (err.code === 'not_found' || err.code === 'http_404');
 }
 
 const enc = encodeURIComponent;
@@ -250,6 +273,22 @@ export class DaemonClient {
 
   getArtifact(id: number): Promise<StoredArtifact> {
     return this.call('GET', `/v1/artifacts/${enc(String(id))}`);
+  }
+
+  // listReminders returns the open (pending or sent) reminders addressed to to.
+  async listReminders(to: string): Promise<Reminder[]> {
+    const r = await this.call<{ reminders: Reminder[] }>('GET', '/v1/reminders?' + new URLSearchParams({ to }).toString());
+    return r.reminders;
+  }
+
+  async cancelReminder(id: number): Promise<void> {
+    await this.call('POST', `/v1/reminders/${enc(String(id))}/cancel`);
+  }
+
+  // moveReminders hands the open reminders of from, and the sessions it
+  // watches, over to to, which must be a session or a mailbox.
+  async moveReminders(from: string, to: string): Promise<void> {
+    await this.call('POST', '/v1/reminders/move', { from, to });
   }
 
   // sendMessage queues a message; without from it carries no sender prefix.

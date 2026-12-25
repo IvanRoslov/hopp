@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { FakeDaemon, makeAsk, makeSession } from '../../../test/fakeDaemon';
-import { DaemonClient, DaemonError, DaemonUnavailable, resolveSocketPath } from './client';
+import { FakeDaemon, makeAsk, makeReminder, makeSession } from '../../../test/fakeDaemon';
+import { DaemonClient, DaemonError, DaemonUnavailable, noSuchRoute, resolveSocketPath } from './client';
 
 let d: FakeDaemon;
 let c: DaemonClient;
@@ -91,6 +91,34 @@ describe('DaemonClient', () => {
     await expect(c.health()).rejects.toBeInstanceOf(DaemonUnavailable);
     const none = new DaemonClient('/nonexistent/dir/hopp.sock');
     await expect(none.listSessions()).rejects.toBeInstanceOf(DaemonUnavailable);
+  });
+
+  it('lists, cancels and moves reminders', async () => {
+    d.reminders = [makeReminder(1, 'a b'), makeReminder(2, 'other'), makeReminder(3, 'a b', { status: 'done' })];
+    d.mailboxes = [{ name: 'c', unread: 0, total: 0 }];
+    expect((await c.listReminders('a b')).map((r) => r.id)).toEqual([1]);
+    expect(d.requests.at(-1)!.url).toBe('/v1/reminders?to=a+b');
+    await c.moveReminders('a b', 'c');
+    expect(JSON.parse(d.requests.at(-1)!.body)).toEqual({ from: 'a b', to: 'c' });
+    expect(d.reminders[0]!.to).toBe('c');
+    await c.cancelReminder(1);
+    expect(d.requests.at(-1)).toMatchObject({ method: 'POST', url: '/v1/reminders/1/cancel' });
+    expect(d.reminders[0]!.status).toBe('cancelled');
+  });
+
+  it('tells a route the daemon does not have from a thing it did not find', async () => {
+    const failure = () => c.listReminders('a').catch((e) => e);
+    // An older hopp daemon's catch-all, and a router's own plain text.
+    d.override.set('GET /v1/reminders', { status: 404, body: { error: { code: 'not_found', message: 'resource not found' } } });
+    expect(noSuchRoute(await failure())).toBe(true);
+    d.override.set('GET /v1/reminders', { status: 404, body: '404 page not found' });
+    expect(noSuchRoute(await failure())).toBe(true);
+    for (const [status, code] of [[404, 'reminder_not_found'], [404, 'session_not_found'], [500, 'internal_error']] as const) {
+      d.override.set('GET /v1/reminders', { status, body: { error: { code, message: 'x' } } });
+      expect(noSuchRoute(await failure()), code).toBe(false);
+    }
+    await d.stop();
+    expect(noSuchRoute(await failure())).toBe(false);
   });
 
   it('encodes ids in paths', async () => {

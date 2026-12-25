@@ -308,9 +308,24 @@ export const TASK_COMMANDS = [
   'Add `--json` to any of them for machine-readable output.',
 ].join('\n');
 
+// REMINDERS: how a long-lived agent comes back to something later.
+// Orchestrators and workers do not get them.
+const REMINDERS = [
+  '## Reminders',
+  '',
+  'A reminder is a text that hopp sends back to you as a message when its time comes. Times are the Mac\'s local time.',
+  '',
+  '- `hopp remind "<text>" --in <delay>` reminds you once, after a delay such as `30m`, `48h` or `3d`.',
+  '- `hopp remind "<text>" --at "<YYYY-MM-DD HH:MM>"` reminds you once, at that time.',
+  '- `hopp remind "<text>" --every "<schedule>"` reminds you again and again: `"day 09:00"`, `"mon 10:00"` or `"mon,thu 10:00"`.',
+  '- `hopp reminders` lists your open reminders; `hopp reminders cancel <id>...` cancels them.',
+  '',
+  'Nothing wakes you between messages, so set a reminder for anything you must return to. Write it so that it makes sense without this conversation: what to do, where the files are, what result you expected.',
+].join('\n');
+
 export function agentText(c: AgentContext): string {
   const mail = 'Messages sent to you while your session was switched off wait in your mailbox: read them with `hopp inbox` (and `hopp inbox next`).';
-  return join([hoppLayer() + '\n\n' + mail + '\n\n' + TASK_COMMANDS, toolsLayer(c.toolsPrompt)]);
+  return join([hoppLayer() + '\n\n' + mail + '\n\n' + TASK_COMMANDS + '\n\n' + REMINDERS, toolsLayer(c.toolsPrompt)]);
 }
 
 function extra(text?: string): string | undefined {

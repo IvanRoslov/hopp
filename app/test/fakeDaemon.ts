@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Artifact, Lesson, ModelProfile, Post } from '../src/shared/shell';
 import type { Ask, DaemonEvent, Session } from '../src/shared/types';
+import type { Reminder } from '../src/main/daemon/client';
 
 export interface RecordedRequest {
   method: string;
@@ -29,6 +30,10 @@ export function makeAsk(id: number, from: string, over: Partial<Ask> = {}): Ask 
     id, from, labels: {}, body: 'question ' + id, options: [], attachments: [],
     status: 'open', created_at: 1, ...over,
   };
+}
+
+export function makeReminder(id: number, to: string, over: Partial<Reminder> = {}): Reminder {
+  return { id, to, from: '', body: 'reminder ' + id, every: '', source: 'reminder', status: 'pending', due_at: 2, created_at: 1, ...over };
 }
 
 export function makeProfile(name: string, over: Partial<ModelProfile> = {}): ModelProfile {
@@ -63,6 +68,7 @@ export class FakeDaemon {
   // refused as taken, and /v1/session-ids names tmux as the holder.
   foreignTmux: string[] = [];
   lessons: Lesson[] = [];
+  reminders: Reminder[] = [];
   // created records every POST /v1/sessions body, in order.
   created: Record<string, unknown>[] = [];
   // delay holds the answer to a "METHOD /path" this many ms after the
@@ -326,6 +332,31 @@ export class FakeDaemon {
       }
       this.mailboxes.push({ name, unread: 0, total: 0 });
       return json(res, 201, { name });
+    }
+    if (key === 'GET /v1/reminders') {
+      const to = url.searchParams.get('to') ?? '';
+      const all = url.searchParams.get('all') === 'true';
+      const list = this.reminders.filter((r) => (!to || r.to === to) && (all || r.status === 'pending' || r.status === 'sent'));
+      return json(res, 200, { reminders: list });
+    }
+    if (req.method === 'POST' && (m = path.match(/^\/v1\/reminders\/(\d+)\/cancel$/))) {
+      const r = this.reminders.find((x) => x.id === Number(m![1]));
+      if (!r) return json(res, 404, { error: { code: 'reminder_not_found', message: 'reminder not found: ' + m[1] } });
+      if (r.status === 'pending' || r.status === 'sent') r.status = 'cancelled';
+      return json(res, 200, r);
+    }
+    if (key === 'POST /v1/reminders/move') {
+      const b = JSON.parse(body || '{}') as { from?: string; to?: string };
+      if (!b.from || !b.to) return json(res, 400, { error: { code: 'bad_request', message: 'from and to must not be empty' } });
+      if (!this.sessions.some((x) => x.id === b.to) && !this.mailboxes.some((x) => x.name === b.to)) {
+        return json(res, 404, { error: { code: 'session_not_found', message: 'no session or mailbox of that name: ' + b.to } });
+      }
+      for (const r of this.reminders) {
+        if (r.to === b.from && (r.status === 'pending' || r.status === 'sent')) Object.assign(r, { to: b.to, status: 'pending' });
+      }
+      res.writeHead(204);
+      res.end();
+      return;
     }
     if (key === 'GET /v1/lessons') {
       const status = url.searchParams.get('status') || 'new';
