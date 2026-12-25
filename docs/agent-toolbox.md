@@ -81,7 +81,7 @@ Reminders, texts handed back when they are due (to the calling session, or `--to
 bin/hopp remind "<text>" --in 30m                    # once, after minutes, hours (48h) or days (3d); prints the id and the time
 bin/hopp remind "<text>" --at "2026-12-28 10:00"     # once, at a local time; the text may also come from -f <file> or stdin
 bin/hopp remind "<text>" --every "mon,thu 10:00"     # again and again; "day 09:00" for every day
-bin/hopp reminders [--all]                           # this session's open reminders, or everyone's
+bin/hopp reminders [--all]                           # this session's open reminders, or everyone's, with who set each and failed sends
 bin/hopp reminders cancel <id>...
 ```
 
