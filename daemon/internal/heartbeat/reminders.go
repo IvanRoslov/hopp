@@ -46,9 +46,10 @@ func (h *Heartbeat) TickReminders(ctx context.Context) error {
 	return nil
 }
 
-// settleReminder finishes a sent reminder whose message arrived, and makes one
-// whose message failed or no longer exists due again after a pause: a second
-// copy is better than none.
+// settleReminder finishes a sent reminder whose message was delivered, and makes
+// one whose message failed or no longer exists due again after a pause: a second
+// copy is better than none. Any other status is still on its way, accepted
+// included: the queue can yet requeue or fail such a message.
 func (h *Heartbeat) settleReminder(r store.Reminder) error {
 	m, err := h.st.GetMessage(r.MessageID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -58,7 +59,7 @@ func (h *Heartbeat) settleReminder(r store.Reminder) error {
 		return fmt.Errorf("get message: %w", err)
 	}
 	switch m.Status {
-	case "accepted", "delivered":
+	case "delivered":
 		return h.st.FinishReminder(r.ID, h.nextDue(r))
 	case "failed":
 		return h.retryReminder(r)
@@ -97,16 +98,20 @@ func (h *Heartbeat) sendReminder(r store.Reminder) error {
 		if err != nil || !has {
 			return err
 		}
-		_, err = h.st.MailReminder(r.ID, h.nextDue(r))
+		_, err = h.st.MailReminder(r.ID, r.To, h.nextDue(r))
 		return err
 	}
 
-	// A working session is not interrupted, and a dead pane takes no text.
-	if state, known := h.getActivity(r.To); known && (state == activity.Active || state == activity.Exited) {
-		return nil
+	// A working session is not interrupted. A blocked one or a dead pane takes
+	// no text: the queue would fail the message and lengthen the pause.
+	if state, known := h.getActivity(r.To); known {
+		switch state {
+		case activity.Active, activity.Blocked, activity.Exited:
+			return nil
+		}
 	}
 
-	_, ok, err := h.st.SendReminder(r.ID)
+	_, ok, err := h.st.SendReminder(r.ID, r.To)
 	if err != nil || !ok {
 		return err
 	}

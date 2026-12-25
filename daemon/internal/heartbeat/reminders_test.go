@@ -2,7 +2,9 @@ package heartbeat
 
 import (
 	"context"
+	"database/sql"
 	"math"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -124,8 +126,8 @@ func TestReminderReachesAnIdleRecipientOnce(t *testing.T) {
 	}
 }
 
-func TestReminderWaitsForABusyOrExitedRecipient(t *testing.T) {
-	for _, busy := range []activity.State{activity.Active, activity.Exited} {
+func TestReminderWaitsForARecipientThatCannotTakeIt(t *testing.T) {
+	for _, busy := range []activity.State{activity.Active, activity.Exited, activity.Blocked} {
 		t.Run(string(busy), func(t *testing.T) {
 			st := openTestStore(t)
 			c := newClock()
@@ -192,7 +194,8 @@ func TestReminderWithAFailedOrLostMessageIsSentAgain(t *testing.T) {
 }
 
 func TestReminderStaysSentWhileItsMessageIsOnTheWay(t *testing.T) {
-	for _, status := range []string{"queued", "delivering"} {
+	// accepted is not final: the queue can still requeue or fail it.
+	for _, status := range []string{"queued", "delivering", "accepted"} {
 		t.Run(status, func(t *testing.T) {
 			st := openTestStore(t)
 			c := newClock()
@@ -213,23 +216,86 @@ func TestReminderStaysSentWhileItsMessageIsOnTheWay(t *testing.T) {
 }
 
 func TestDeliveredOneTimeReminderIsDone(t *testing.T) {
-	for _, status := range []string{"accepted", "delivered"} {
-		t.Run(status, func(t *testing.T) {
-			st := openTestStore(t)
-			c := newClock()
-			addSession(t, st, "a", "", "running", "idle", 0)
-			id := addReminder(t, st, store.Reminder{To: "a", Body: "x", DueAt: c.t.Unix()})
-			hb := reminderBeat(st, c, unknownActivity, noWake)
-			tickReminders(t, hb)
-			setStatus(t, st, getReminder(t, st, id).MessageID, status)
+	st := openTestStore(t)
+	c := newClock()
+	addSession(t, st, "a", "", "running", "idle", 0)
+	id := addReminder(t, st, store.Reminder{To: "a", Body: "x", DueAt: c.t.Unix()})
+	hb := reminderBeat(st, c, unknownActivity, noWake)
+	tickReminders(t, hb)
+	setStatus(t, st, getReminder(t, st, id).MessageID, "delivered")
 
-			tickReminders(t, hb)
+	tickReminders(t, hb)
 
-			if r := getReminder(t, st, id); r.Status != store.ReminderDone {
-				t.Errorf("status = %s, want done", r.Status)
-			}
-			onlyMessage(t, st, "a")
-		})
+	if r := getReminder(t, st, id); r.Status != store.ReminderDone {
+		t.Errorf("status = %s, want done", r.Status)
+	}
+	onlyMessage(t, st, "a")
+}
+
+func TestAcceptedReminderThatThenFailsIsSentAgain(t *testing.T) {
+	st := openTestStore(t)
+	c := newClock()
+	addSession(t, st, "a", "", "running", "idle", 0)
+	id := addReminder(t, st, store.Reminder{To: "a", Body: "x", DueAt: c.t.Unix()})
+	hb := reminderBeat(st, c, unknownActivity, noWake)
+	tickReminders(t, hb)
+	setStatus(t, st, getReminder(t, st, id).MessageID, "accepted")
+	tickReminders(t, hb)
+
+	failSent(t, st, id)
+	tickReminders(t, hb)
+	c.advance(time.Minute)
+	tickReminders(t, hb)
+
+	if n := len(messagesTo(t, st, "a")); n != 2 {
+		t.Fatalf("%d messages, want the reminder sent again", n)
+	}
+}
+
+// A row the store refuses is logged; the rows after it are still handled, in
+// both halves of a pass.
+func TestOneBadReminderDoesNotStopTheOthers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hopp.db")
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+	c := newClock()
+	for _, name := range []string{"bad", "good"} {
+		addSession(t, st, name, "", "running", "idle", 0)
+	}
+	// The bad ones are due first, so each pass meets them first.
+	add := func(to string, due time.Time) int64 {
+		return addReminder(t, st, store.Reminder{To: to, Body: "x", DueAt: due.Unix()})
+	}
+	badSent, goodSent := add("bad", c.t.Add(-time.Hour)), add("good", c.t)
+	hb := reminderBeat(st, c, unknownActivity, noWake)
+	tickReminders(t, hb)
+	for _, id := range []int64{badSent, goodSent} {
+		setStatus(t, st, getReminder(t, st, id).MessageID, "delivered")
+	}
+	badDue, goodDue := add("bad", c.t.Add(-time.Hour)), add("good", c.t)
+
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER refuse_bad BEFORE UPDATE ON reminders
+		WHEN OLD.to_session = 'bad' BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+
+	tickReminders(t, hb)
+
+	for id, want := range map[int64]string{
+		badSent: store.ReminderSent, goodSent: store.ReminderDone,
+		badDue: store.ReminderPending, goodDue: store.ReminderSent,
+	} {
+		if r := getReminder(t, st, id); r.Status != want {
+			t.Errorf("reminder %d to %s = %s, want %s", id, r.To, r.Status, want)
+		}
 	}
 }
 

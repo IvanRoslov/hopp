@@ -130,13 +130,14 @@ func (s *Store) queryReminders(where string, args ...any) ([]Reminder, error) {
 	return out, rows.Err()
 }
 
-// takeReminder moves a pending reminder to sent and returns it; ok is false
-// when it is no longer pending. It is the first statement of its transaction,
+// takeReminder moves a pending reminder addressed to to to sent and returns
+// it; ok is false when it is no longer pending or has moved to another name, so
+// that the caller never acts on a recipient it did not check. It is the first statement of its transaction,
 // so the write lock is taken at once (see NextUnreadInboxMessage).
-func takeReminder(tx *sql.Tx, id int64) (Reminder, bool, error) {
+func takeReminder(tx *sql.Tx, id int64, to string) (Reminder, bool, error) {
 	r, err := scanReminder(tx.QueryRow(
-		`UPDATE reminders SET status = ? WHERE id = ? AND status = ? RETURNING `+reminderColumns,
-		ReminderSent, id, ReminderPending))
+		`UPDATE reminders SET status = ? WHERE id = ? AND to_session = ? AND status = ? RETURNING `+reminderColumns,
+		ReminderSent, id, to, ReminderPending))
 	if errors.Is(err, ErrNotFound) {
 		return Reminder{}, false, nil
 	}
@@ -148,14 +149,14 @@ func takeReminder(tx *sql.Tx, id int64) (Reminder, bool, error) {
 
 // SendReminder queues the reminder's message and marks the reminder sent, in
 // one transaction, so a restart can neither lose it nor send it twice. ok is
-// false when the reminder is no longer pending.
-func (s *Store) SendReminder(id int64) (msgID int64, ok bool, err error) {
+// false when the reminder is no longer pending for to.
+func (s *Store) SendReminder(id int64, to string) (msgID int64, ok bool, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, false, fmt.Errorf("begin: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op if committed
-	r, ok, err := takeReminder(tx, id)
+	r, ok, err := takeReminder(tx, id, to)
 	if !ok {
 		return 0, false, err
 	}
@@ -180,14 +181,14 @@ func (s *Store) SendReminder(id int64) (msgID int64, ok bool, err error) {
 // MailReminder puts the reminder into its recipient's mailbox and finishes it
 // as FinishReminder does, in one transaction. Mail waits until it is read, so
 // there is no delivery to confirm. ok is false when the reminder is no longer
-// pending.
-func (s *Store) MailReminder(id, nextDue int64) (ok bool, err error) {
+// pending for to.
+func (s *Store) MailReminder(id int64, to string, nextDue int64) (ok bool, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return false, fmt.Errorf("begin: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op if committed
-	r, ok, err := takeReminder(tx, id)
+	r, ok, err := takeReminder(tx, id, to)
 	if !ok {
 		return false, err
 	}
@@ -205,8 +206,9 @@ func (s *Store) MailReminder(id, nextDue int64) (ok bool, err error) {
 }
 
 // FinishReminder closes a sent reminder, or with a nextDue puts a repeating
-// one back to wait for it with no attempts counted. It changes nothing when the reminder is no longer
-// sent, so one cancelled or moved in the meantime stays as it is.
+// one back to wait for it with no attempts counted. It changes nothing when the
+// reminder is no longer sent, so one cancelled or moved in the meantime stays as
+// it is.
 func (s *Store) FinishReminder(id, nextDue int64) error {
 	return finishReminder(s.db, id, nextDue)
 }
