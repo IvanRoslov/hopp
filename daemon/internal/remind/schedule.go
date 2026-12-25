@@ -49,8 +49,9 @@ func ParseEvery(s string) (Every, error) {
 // Next returns the first occurrence strictly after after, in after's location.
 // It walks calendar dates rather than adding 24 hours, so the clock time holds
 // across a daylight saving change: each date has exactly one occurrence, also
-// when the clock skips or repeats that time. A skipped time fires as much later
-// as the clock jumped.
+// when the clock skips or repeats that time. A skipped time fires on its own
+// date, shifted by the length of the gap: earlier or later, depending on the
+// zone.
 func (e Every) Next(after time.Time) time.Time {
 	y, m, d := after.Date()
 	// Eight days reach the same weekday next week.

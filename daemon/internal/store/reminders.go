@@ -140,8 +140,9 @@ func (s *Store) queryReminders(where string, args ...any) ([]Reminder, error) {
 
 // takeReminder moves a pending reminder addressed to to to sent and returns
 // it; ok is false when it is no longer pending or has moved to another name, so
-// that the caller never acts on a recipient it did not check. It is the first statement of its transaction,
-// so the write lock is taken at once (see NextUnreadInboxMessage).
+// that the caller never acts on a recipient it did not check. It is the first
+// statement of its transaction, so the write lock is taken at once (see
+// NextUnreadInboxMessage).
 func takeReminder(tx *sql.Tx, id int64, to string) (Reminder, bool, error) {
 	r, err := scanReminder(tx.QueryRow(
 		`UPDATE reminders SET status = ? WHERE id = ? AND to_session = ? AND status = ? RETURNING `+reminderColumns,
