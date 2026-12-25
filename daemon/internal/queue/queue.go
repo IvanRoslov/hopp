@@ -690,7 +690,7 @@ func (q *Queue) deliver(ctx context.Context, msg store.Message) {
 			}
 		}
 
-		if !q.attemptDelivery(ctx, msg, sess, force, confirmer) {
+		if !q.attemptDelivery(ctx, &msg, sess, force, confirmer) {
 			// Inject hit the draft guard after all (the human started
 			// typing between the probe above and the C-u): the message is
 			// back to "queued" untouched. Wait a tick and re-evaluate from
@@ -754,15 +754,17 @@ func (q *Queue) waitForReady(ctx context.Context, to string) bool {
 // nothing was typed, nothing was cleared, no attempt was consumed and the
 // message is back to "queued" for the caller to re-evaluate. Every other
 // outcome (delivered, failed, ctx cancelled) is terminal for this message
-// and returns true.
+// and returns true. msg.Attempts keeps the tries made before the deferral:
+// one of them may have typed the text, and a later failure must not read as
+// if nothing had been tried (see NeverHandedOver).
 // confirmer, when non-nil, is the recipient agent's journal-backed proof of
 // delivery: a successful paste (submitted, or taken into the agent's own
 // queue) then ends in status "accepted" rather than "delivered", with
 // inject_at taken right before the paste, and the confirmer loop
 // (confirm.go) finishes the job. nil keeps the historical behaviour.
-func (q *Queue) attemptDelivery(ctx context.Context, msg store.Message, sess store.Session, force bool, confirmer agent.DeliveryConfirmer) bool {
+func (q *Queue) attemptDelivery(ctx context.Context, msg *store.Message, sess store.Session, force bool, confirmer agent.DeliveryConfirmer) bool {
 	handle := runtime.Handle{Name: sess.TmuxName}
-	text := q.prepareText(msg, sess)
+	text := q.prepareText(*msg, sess)
 
 	claimed := false
 	for {
@@ -810,10 +812,10 @@ func (q *Queue) attemptDelivery(ctx context.Context, msg store.Message, sess sto
 		switch {
 		case err == nil:
 			if confirmer != nil {
-				q.accept(msg)
+				q.accept(*msg)
 				return true
 			}
-			q.deliverSuccess(msg)
+			q.deliverSuccess(*msg)
 			return true
 		case errors.Is(err, runtime.ErrQueuedByAgent):
 			// The agent (Codex, busy) took the text into its own queue and
@@ -822,10 +824,10 @@ func (q *Queue) attemptDelivery(ctx context.Context, msg store.Message, sess sto
 			// "accepted" until the journal proves it; without one (no way
 			// to tell) it counts as delivered, as before.
 			if confirmer != nil {
-				q.accept(msg)
+				q.accept(*msg)
 				return true
 			}
-			q.deliverSuccess(msg)
+			q.deliverSuccess(*msg)
 			return true
 		case errors.Is(err, runtime.ErrHeldDialog):
 			// The held-message dialog opened between deliver's gate and
@@ -879,10 +881,10 @@ func (q *Queue) attemptDelivery(ctx context.Context, msg store.Message, sess sto
 				// settles the doubt, and an unconfirmed message is retried
 				// by the confirmer's rules rather than trusted.
 				if confirmer != nil {
-					q.accept(msg)
+					q.accept(*msg)
 					return true
 				}
-				q.deliverSuccess(msg)
+				q.deliverSuccess(*msg)
 				return true
 			}
 		default:
@@ -900,7 +902,7 @@ func (q *Queue) attemptDelivery(ctx context.Context, msg store.Message, sess sto
 			"max_attempts", maxAttempts, "retry_eligible", retryEligible, "error", err)
 
 		if !retryEligible || msg.Attempts >= maxAttempts {
-			q.fail(msg, "delivery_failed")
+			q.fail(*msg, "delivery_failed")
 			return true
 		}
 
